@@ -4,7 +4,8 @@
 
 # Builds the .xpi package for AMO / manual installation.
 # Usage: pwsh -NoProfile -File scripts/package.ps1
-# Only the files Firefox needs are packed; docs, tests and tools stay out of the package.
+# Only the files Firefox needs are packed (plus the GPL text); docs, tests and tools stay out.
+# The archive layout is root-level, which is what Firefox and AMO expect.
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -21,7 +22,8 @@ $include = @(
   "popup.js",
   "i18n.js",
   "_locales",
-  "icons"
+  "icons",
+  "LICENSE"
 )
 
 $dist = Join-Path $root "dist"
@@ -29,8 +31,6 @@ New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
 $xpi = Join-Path $dist "discord-auto-delete-$($manifest.version).xpi"
 if (Test-Path $xpi) { Remove-Item $xpi -Force }
-
-$zip = [System.IO.Compression.ZipFile]::Open($xpi, [System.IO.Compression.ZipArchiveMode]::Create)
 
 function Add-Entry($zip, $fullPath, $entryName) {
   $entry = $zip.CreateEntry($entryName, [System.IO.Compression.CompressionLevel]::Optimal)
@@ -41,22 +41,31 @@ function Add-Entry($zip, $fullPath, $entryName) {
   Write-Output "  + $entryName"
 }
 
-foreach ($item in $include) {
-  $path = Join-Path $root $item
-  if (-not (Test-Path $path)) {
-    Write-Error "falta $item"
-    $zip.Dispose()
-    exit 1
-  }
-  if (Test-Path $path -PathType Container) {
-    Get-ChildItem $path -Recurse -File | ForEach-Object {
-      $rel = $_.FullName.Substring($root.Length + 1).Replace('\', '/')
-      Add-Entry $zip $_.FullName $rel
+$zip = $null
+$entryCount = 0
+try {
+  $zip = [System.IO.Compression.ZipFile]::Open($xpi, [System.IO.Compression.ZipArchiveMode]::Create)
+
+  foreach ($item in $include) {
+    $path = Join-Path $root $item
+    if (-not (Test-Path $path)) { throw "falta $item" }
+    if (Test-Path $path -PathType Container) {
+      foreach ($file in Get-ChildItem $path -Recurse -File) {
+        $rel = $file.FullName.Substring($root.Length + 1).Replace('\', '/')
+        Add-Entry $zip $file.FullName $rel
+      }
+    } else {
+      Add-Entry $zip $path $item
     }
-  } else {
-    Add-Entry $zip $path $item
   }
+
+  $entryCount = $zip.Entries.Count
+} catch {
+  Write-Error $_.Exception.Message
+  exit 1
+} finally {
+  if ($null -ne $zip) { $zip.Dispose() }
 }
 
-$zip.Dispose()
-Write-Output "creado $xpi"
+$kb = [Math]::Round((Get-Item $xpi).Length / 1024, 1)
+Write-Output "creado $xpi ($entryCount entradas, $kb KB)"
