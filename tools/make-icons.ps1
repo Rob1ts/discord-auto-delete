@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: 2026 Rob1ts
+# Part of Discord Auto-Delete, licensed under the GPL-3.0-only; see LICENSE.
+
 # Genera los iconos de la extensión con GDI+ (System.Drawing), sin dependencias externas.
 # Diseña a mano el vector por tamaños: burbuja de chat + arco de cuenta atrás + cubito de basura.
 # Ejecución: pwsh -NoProfile -File tools/make-icons.ps1

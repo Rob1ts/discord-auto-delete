@@ -1,3 +1,13 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-only
+ * SPDX-FileCopyrightText: 2026 Rob1ts
+ *
+ * This file is part of Discord Auto-Delete.
+ * This program is free software: you can redistribute it and/or modify it under the terms of the
+ * GNU General Public License as published by the Free Software Foundation, either version 3 of the
+ * License, or (at your option) any later version. See LICENSE for the full text.
+ */
+
 /* i18n de la extensión: diccionarios es/en con selección automática por idioma del navegador
  * y opción de forzar idioma desde el popup (auto | es | en).
  */

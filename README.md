@@ -8,7 +8,7 @@
 [![Manifest](https://img.shields.io/badge/manifest%20V2-Gecko-2b2d31)](#requirements)
 [![Locales](https://img.shields.io/badge/UI-English%20%7C%20Espa%C3%B1ol-57f287)](#language)
 [![Data](https://img.shields.io/badge/processing-local%20only-949ba4)](#data--privacy)
-[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue)](LICENSE)
 
 </div>
 
@@ -38,6 +38,8 @@ popup.
   override in the popup.
 - 🛡 **Nothing leaves your machine** — the only network calls are Discord's own endpoints, needed to
   delete your messages. No analytics, no telemetry, no update server.
+- 📜 **GPL-3.0-only** — free to use, study, modify and redistribute; every file carries its SPDX
+  header so the licensing survives copy-paste.
 
 ## How it works
 
@@ -137,9 +139,10 @@ page-hook.js               optional in-page fetch hook (id, channel, timestamp, 
 popup.html/css/js          popup interface
 icons/                     toolbar and store icons (16–256 px) + vector source
 tools/make-icons.ps1       regenerates the PNGs from the hand-drawn vector
+tools/make-readme-assets.ps1  regenerates docs/banner.png and docs/screenshot.png
 scripts/package.ps1        builds the .xpi (only the files Firefox needs)
-tests/run.mjs              offline logic tests (queue, timer, purge, i18n, manifest)
-docs/                      banner and popup screenshot used by this README
+tests/run.mjs              offline logic tests (queue, timer, purge, i18n, manifest, license)
+docs/                      banner, popup screenshot and the raw popup capture used to build them
 ```
 
 Run the test suite (no browser or Discord account required):
@@ -148,6 +151,25 @@ Run the test suite (no browser or Discord account required):
 node tests/run.mjs
 ```
 
+Regenerate the visuals (icons, banner, README screenshot) with no external dependencies:
+
+```powershell
+pwsh -NoProfile -File tools/make-icons.ps1
+pwsh -NoProfile -File tools/make-readme-assets.ps1
+```
+
 ## License
 
-MIT — see [LICENSE](LICENSE).
+**GPL-3.0-only** — see [LICENSE](LICENSE).
+
+Every source, style, script and test file carries an SPDX header:
+
+```
+SPDX-License-Identifier: GPL-3.0-only
+SPDX-FileCopyrightText: 2026 Rob1ts
+```
+
+That means you may copy, modify and redistribute this add-on, including commercially, as long as
+you keep it under GPL-3.0-only, keep the headers and the copyright notice intact, and make the
+source of any derivative available to your recipients. Contributions are automatically offered under
+the same license — no separate agreement needed.

@@ -12,6 +12,9 @@ Thanks for taking a look. A few notes that keep this add-on safe to review.
   author check and the "own tab sends only" rule for messages whose author is not resolved.
 - **Keep the data declaration accurate.** If a change collects new information, update
   `data_collection_permissions` in `manifest.json` and the *Data & privacy* section of the README.
+- **Keep the license.** Everything in this repository is GPL-3.0-only. Contributions are accepted
+  under the same terms, so keep the `SPDX-License-Identifier: GPL-3.0-only` header on new files and
+  do not import code under a license that is incompatible with GPL-3.0.
 
 ## Setup
 

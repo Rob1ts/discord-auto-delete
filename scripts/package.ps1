@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: 2026 Rob1ts
+# Part of Discord Auto-Delete, licensed under the GPL-3.0-only; see LICENSE.
+
 # Builds the .xpi package for AMO / manual installation.
 # Usage: pwsh -NoProfile -File scripts/package.ps1
 # Only the files Firefox needs are packed; docs, tests and tools stay out of the package.

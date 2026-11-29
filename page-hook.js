@@ -1,3 +1,13 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-only
+ * SPDX-FileCopyrightText: 2026 Rob1ts
+ *
+ * This file is part of Discord Auto-Delete.
+ * This program is free software: you can redistribute it and/or modify it under the terms of the
+ * GNU General Public License as published by the Free Software Foundation, either version 3 of the
+ * License, or (at your option) any later version. See LICENSE for the full text.
+ */
+
 /* Discord Auto-Delete · optional hook injected into the page realm.
  * content.js injects it as <script src="moz-extension://...">. If Discord's CSP blocks it,
  * nothing happens: the React fiber scan in content.js is the primary detection path.

@@ -1,3 +1,13 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-only
+ * SPDX-FileCopyrightText: 2026 Rob1ts
+ *
+ * This file is part of Discord Auto-Delete.
+ * This program is free software: you can redistribute it and/or modify it under the terms of the
+ * GNU General Public License as published by the Free Software Foundation, either version 3 of the
+ * License, or (at your option) any later version. See LICENSE for the full text.
+ */
+
 // Offline tests for the add-on: manifest checks plus the real background/content/i18n logic
 // driven with stubbed browser.* APIs. Run with: node tests/run.mjs
 import fs from 'node:fs';
@@ -184,6 +194,18 @@ en.apply('en', doc);
 check('i18n: DOM en inglés', h1.textContent === 'Auto-delete messages' && ph.placeholder === 'Minutes', `${h1.textContent}/${ph.placeholder}`);
 es.apply('es', doc);
 check('i18n: DOM en español', h1.textContent === 'Auto-eliminar mensajes' && ph.placeholder === 'Minutos', `${h1.textContent}/${ph.placeholder}`);
+
+/* ---------- license ---------- */
+const licenseText = read('LICENSE');
+check('license: texto GPL v3 presente', /GNU GENERAL PUBLIC LICENSE/.test(licenseText) && /Version 3/.test(licenseText), licenseText.split('\n')[0].trim());
+check('license: sin restos de MIT', !/MIT License/.test(licenseText), 'no MIT text left');
+const spdxFiles = ['background.js', 'content.js', 'page-hook.js', 'popup.js', 'popup.css', 'popup.html', 'i18n.js', 'scripts/package.ps1', 'tools/make-icons.ps1', 'tools/make-readme-assets.ps1', 'tests/run.mjs'];
+for (const f of spdxFiles) {
+  check(`license: SPDX GPL-3.0-only en ${f}`, read(f).includes('SPDX-License-Identifier: GPL-3.0-only'), 'header');
+}
+for (const f of ['README.md', 'LICENSE', 'docs/banner.png', 'docs/screenshot.png', 'docs/screenshot-source.png']) {
+  check(`license: ${f} existe en el repo`, fs.existsSync(path.join(ROOT, f)), f);
+}
 
 /* ---------- informe ---------- */
 let failures = 0;

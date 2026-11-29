@@ -14,7 +14,8 @@ All notable changes to this project are documented here. The format follows
 - Icon set drawn from scratch (`icons/icon-16…256.png` plus `icons/icon.svg`) and the generator
   script `tools/make-icons.ps1`. Icon wired into `manifest.json` (`icons` +
   `browser_action.default_icon`) and shown in the popup header.
-- Banner and popup screenshot under `docs/`.
+- Banner and popup screenshot under `docs/`, plus `tools/make-readme-assets.ps1` and the raw popup
+  capture (`docs/screenshot-source.png`) used to regenerate them.
 - `data_collection_permissions` declaration under `browser_specific_settings.gecko`, required by AMO
   validation.
 - `scripts/package.ps1` to build the `.xpi` package and `tests/run.mjs` for offline logic tests.
@@ -24,6 +25,9 @@ All notable changes to this project are documented here. The format follows
 - Status payload keys renamed to English: `tokenCaptured`, `queue[].remainingMs`, `lastResult`.
 - `strict_min_version` raised to `140.0` and `gecko_android` declared at `142.0`, because
   `data_collection_permissions` does not exist below those Firefox versions.
+- Relicensed from MIT to **GPL-3.0-only**: `LICENSE` replaced by the full GPL v3 text, SPDX headers
+  (`GPL-3.0-only`, `FileCopyrightText 2026 Rob1ts`) added to every source, style, script and test
+  file, and the README badge plus the banner pill updated accordingly.
 
 ## 1.0.0
 
