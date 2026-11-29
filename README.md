@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/banner.png" alt="Discord Auto-Delete" width="860" />
+<img src="docs/banner.png?v=2" alt="Discord Auto-Delete" width="860" />
 
 **Automatically deletes your Discord messages when a global timer expires.**
 
@@ -19,7 +19,7 @@ in a channel longer than you decided, and you can turn the whole thing off with 
 popup.
 
 <p align="center">
-  <img src="docs/screenshot.png" width="330" alt="Popup with toggle, global timer, purge option, language selector and status panel" />
+  <img src="docs/screenshot.png?v=2" width="330" alt="Popup with toggle, global timer, purge option, language selector and status panel" />
   <br />
   <sub>The popup right after installation: enabled, 15-minute timer, no session token seen yet.</sub>
 </p>
@@ -157,6 +157,10 @@ Regenerate the visuals (icons, banner, README screenshot) with no external depen
 pwsh -NoProfile -File tools/make-icons.ps1
 pwsh -NoProfile -File tools/make-readme-assets.ps1
 ```
+
+The banner and screenshot are served through `raw.githubusercontent.com`, which caches for a long
+time: bump the `?v=` number in this README after regenerating them, otherwise GitHub keeps showing
+the previous image.
 
 ## License
 

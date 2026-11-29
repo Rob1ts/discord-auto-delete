@@ -5,6 +5,8 @@
 # Regenera los assets visuales del README: docs/banner.png y docs/screenshot.png.
 # Uso: pwsh -NoProfile -File tools/make-readme-assets.ps1
 # Fuentes: docs/screenshot-source.png (captura del popup) e icons/icon-256.png.
+# Después de regenerar, sube el número de la query en el README (?v=2 -> ?v=3): los PNG se sirven
+# desde raw.githubusercontent.com con caché larga y GitHub/navegadores muestran la versión vieja.
 # Solo usa System.Drawing, sin dependencias externas.
 
 Add-Type -AssemblyName System.Drawing
