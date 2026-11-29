@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Discord Auto-Delete</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <img src="icons/icon-48.png" alt="" width="26" height="26" />
+      <h1 data-i18n="heading">Auto-delete messages</h1>
+    </div>
+    <label class="switch">
+      <input type="checkbox" id="toggle" />
+      <span class="slider"></span>
+    </label>
+  </header>
+
+  <section>
+    <label for="delay" data-i18n="timer_label">Global timer</label>
+    <div class="row">
+      <select id="delay">
+        <option value="30000" data-i18n="preset_30s">30 seconds</option>
+        <option value="60000" data-i18n="preset_1m">1 minute</option>
+        <option value="120000" data-i18n="preset_2m">2 minutes</option>
+        <option value="300000" data-i18n="preset_5m">5 minutes</option>
+        <option value="600000" data-i18n="preset_10m">10 minutes</option>
+        <option value="900000" data-i18n="preset_15m">15 minutes</option>
+        <option value="1200000" data-i18n="preset_20m">20 minutes</option>
+        <option value="1800000" data-i18n="preset_30m">30 minutes</option>
+        <option value="3600000" data-i18n="preset_1h">1 hour</option>
+        <option value="custom" data-i18n="preset_custom">Custom…</option>
+      </select>
+    </div>
+    <div class="row" id="customWrap" hidden>
+      <input type="number" id="customMin" min="0.05" step="0.05" placeholder="Minutes" data-i18n-placeholder="minutes_placeholder" />
+      <button id="applyCustom" type="button" data-i18n="apply">Apply</button>
+    </div>
+    <p class="hint" id="delayNow">Current: 5 minutes</p>
+  </section>
+
+  <section>
+    <label class="check">
+      <input type="checkbox" id="purgeOld" />
+      <span data-i18n="purge_old_label">Delete already-expired messages when Discord opens</span>
+    </label>
+    <p class="hint" data-i18n="purge_old_hint">If off, messages already past the timer are ignored when reloading.</p>
+  </section>
+
+  <section>
+    <label for="lang" data-i18n="language_label">Language</label>
+    <div class="row">
+      <select id="lang">
+        <option value="auto" data-i18n="language_auto">Automatic (browser)</option>
+        <option value="es">Español</option>
+        <option value="en">English</option>
+      </select>
+    </div>
+  </section>
+
+  <section class="status">
+    <div><span class="k" data-i18n="st_state">State</span><span class="v" id="stEnabled">—</span></div>
+    <div><span class="k" data-i18n="st_session">Session</span><span class="v" id="stToken">—</span></div>
+    <div><span class="k" data-i18n="st_user">User</span><span class="v" id="stUser">—</span></div>
+    <div><span class="k" data-i18n="st_queue">In queue</span><span class="v" id="stQueue">—</span></div>
+    <div><span class="k" data-i18n="st_last">Last</span><span class="v" id="stLast">—</span></div>
+  </section>
+
+  <div class="row">
+    <button id="purgeNow" type="button" data-i18n="btn_purge">Delete queued now</button>
+  </div>
+
+  <footer data-i18n="footer">
+    Uses your session token to delete; automating with a user token may be treated as third-party use under Discord’s terms.
+  </footer>
+
+  <script src="i18n.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

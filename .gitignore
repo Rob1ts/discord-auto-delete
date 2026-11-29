@@ -1,0 +1,19 @@
+# paquetes generados
+dist/
+*.xpi
+*.zip
+
+# logs y temporales
+*.log
+*.tmp
+.cache/
+
+# editores y SO
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# node (si algún día se añade tooling)
+node_modules/

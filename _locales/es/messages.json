@@ -1,0 +1,12 @@
+{
+  "ext_name": {
+    "message": "Eliminación automática de mensajes de Discord",
+    "description": "Nombre de la extensión mostrado en la lista de complementos de Firefox"
+  },
+  "ext_desc": {
+    "message": "Elimina automáticamente tus mensajes de Discord cuando se cumple un temporizador global. Interruptor y temporizador desde el popup."
+  },
+  "action_title": {
+    "message": "Discord Auto-Eliminar"
+  }
+}

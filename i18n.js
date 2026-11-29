@@ -1,0 +1,127 @@
+/* i18n de la extensión: diccionarios es/en con selección automática por idioma del navegador
+ * y opción de forzar idioma desde el popup (auto | es | en).
+ */
+
+const AD_I18N = (() => {
+  const FALLBACK = 'en';
+
+  const DICT = {
+    en: {
+      title: 'Discord Auto-Delete',
+      heading: 'Auto-delete messages',
+      timer_label: 'Global timer',
+      preset_30s: '30 seconds',
+      preset_1m: '1 minute',
+      preset_2m: '2 minutes',
+      preset_5m: '5 minutes',
+      preset_10m: '10 minutes',
+      preset_15m: '15 minutes',
+      preset_20m: '20 minutes',
+      preset_30m: '30 minutes',
+      preset_1h: '1 hour',
+      preset_custom: 'Custom…',
+      minutes_placeholder: 'Minutes',
+      apply: 'Apply',
+      now: 'Current: {{value}}',
+      unit_s: 's',
+      unit_min: 'min',
+      unit_h: 'h',
+      purge_old_label: 'Delete already-expired messages when Discord opens',
+      purge_old_hint: 'If off, messages already past the timer are ignored when reloading.',
+      language_label: 'Language',
+      language_auto: 'Automatic (browser)',
+      status_title: 'Status',
+      st_state: 'State',
+      st_session: 'Session',
+      st_user: 'User',
+      st_queue: 'In queue',
+      st_last: 'Last',
+      state_on: 'on',
+      state_off: 'off',
+      session_ok: 'captured',
+      session_bad: 'not captured',
+      queue_empty: 'no messages',
+      queue_count: '{{n}} messages · next in {{time}}',
+      last_deleted: 'deleted {{id}}',
+      last_error: 'error {{id}}: {{reason}}',
+      last_none: '—',
+      btn_purge: 'Delete queued now',
+      footer: 'Uses your session token to delete; automating with a user token may be treated as third-party use under Discord’s terms.',
+    },
+    es: {
+      title: 'Discord Auto-Eliminar',
+      heading: 'Auto-eliminar mensajes',
+      timer_label: 'Temporizador global',
+      preset_30s: '30 segundos',
+      preset_1m: '1 minuto',
+      preset_2m: '2 minutos',
+      preset_5m: '5 minutos',
+      preset_10m: '10 minutos',
+      preset_15m: '15 minutos',
+      preset_20m: '20 minutos',
+      preset_30m: '30 minutos',
+      preset_1h: '1 hora',
+      preset_custom: 'Personalizado…',
+      minutes_placeholder: 'Minutos',
+      apply: 'Aplicar',
+      now: 'Ahora: {{value}}',
+      unit_s: 's',
+      unit_min: 'min',
+      unit_h: 'h',
+      purge_old_label: 'Borrar ya los mensajes vencidos al abrir Discord',
+      purge_old_hint: 'Si lo desactivas, al recargar se ignoran los mensajes que ya superan el temporizador.',
+      language_label: 'Idioma',
+      language_auto: 'Automático (navegador)',
+      status_title: 'Estado',
+      st_state: 'Estado',
+      st_session: 'Sesión',
+      st_user: 'Usuario',
+      st_queue: 'En cola',
+      st_last: 'Último',
+      state_on: 'activo',
+      state_off: 'desactivado',
+      session_ok: 'capturado',
+      session_bad: 'no capturado',
+      queue_empty: 'ningún mensaje',
+      queue_count: '{{n}} mensajes · próximo en {{time}}',
+      last_deleted: 'borrado {{id}}',
+      last_error: 'error {{id}}: {{reason}}',
+      last_none: '—',
+      btn_purge: 'Borrar ahora lo en cola',
+      footer: 'Usa el token de tu sesión para borrar; automatizar con token de usuario puede considerarse uso de terceros según los términos de Discord.',
+    },
+  };
+
+  function resolveLang(preference) {
+    if (preference === 'es' || preference === 'en') return preference;
+    let ui = FALLBACK;
+    try {
+      if (typeof browser !== 'undefined' && browser.i18n?.getUILanguage) ui = browser.i18n.getUILanguage() || FALLBACK;
+      else if (typeof navigator !== 'undefined') ui = navigator.language || FALLBACK;
+    } catch {}
+    const base = String(ui).toLowerCase().split('-')[0];
+    return DICT[base] ? base : FALLBACK;
+  }
+
+  function t(key, lang, params) {
+    const template = DICT[lang]?.[key] ?? DICT[FALLBACK][key] ?? key;
+    if (!params) return template;
+    return String(template).replace(/\{\{(\w+)\}\}/g, (_, name) => (params[name] ?? `{{${name}}}`));
+  }
+
+  /* Traduce el DOM: data-i18n, data-i18n-placeholder y data-i18n-title */
+  function apply(lang, root) {
+    const scope = root ?? document;
+    scope.querySelectorAll('[data-i18n]').forEach((el) => {
+      el.textContent = t(el.dataset.i18n, lang);
+    });
+    scope.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+      el.placeholder = t(el.dataset.i18nPlaceholder, lang);
+    });
+    scope.querySelectorAll('[data-i18n-title]').forEach((el) => {
+      el.title = t(el.dataset.i18nTitle, lang);
+    });
+  }
+
+  return { DICT, FALLBACK, resolveLang, t, apply };
+})();

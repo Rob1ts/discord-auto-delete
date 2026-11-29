@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Icono original: cuenta atrás alrededor de una burbuja de chat que se va a la papelera.
+     Fuente de diseño de icons/icon-*.png; regenera los PNG con tools/make-icons.ps1 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="#2b2d31"/>
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="none" stroke="#484c54" stroke-width="2"/>
+
+  <!-- arco de cuenta atrás: 268° de recorrido desde 130° -->
+  <circle cx="64" cy="64" r="43" fill="none" stroke="#5865f2" stroke-width="9"
+          stroke-linecap="round" stroke-dasharray="201 69" transform="rotate(130 64 64)"/>
+  <circle cx="97.9" cy="90.5" r="6.5" fill="#8a94ff"/>
+
+  <!-- burbuja de chat -->
+  <rect x="38" y="40" width="52" height="36" rx="12" fill="#eceff4"/>
+  <polygon points="50,74 57,90 66,74" fill="#eceff4"/>
+
+  <!-- papelera dentro de la burbuja -->
+  <rect x="52.5" y="50" width="23" height="5.5" rx="2.75" fill="#5865f2"/>
+  <circle cx="64" cy="47.5" r="3" fill="#5865f2"/>
+  <rect x="55" y="57" width="18" height="18" rx="4" fill="#5865f2"/>
+  <g stroke="#eceff4" stroke-width="2.2" stroke-linecap="round">
+    <line x1="61" y1="62" x2="61" y2="71"/>
+    <line x1="67" y1="62" x2="67" y2="71"/>
+  </g>
+</svg>

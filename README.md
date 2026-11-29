@@ -1,0 +1,153 @@
+<div align="center">
+
+<img src="docs/banner.png" alt="Discord Auto-Delete" width="860" />
+
+**Automatically deletes your Discord messages when a global timer expires.**
+
+[![Firefox](https://img.shields.io/badge/Firefox-140%2B-5865F2?logo=firefox&logoColor=white)](#requirements)
+[![Manifest](https://img.shields.io/badge/manifest%20V2-Gecko-2b2d31)](#requirements)
+[![Locales](https://img.shields.io/badge/UI-English%20%7C%20Espa%C3%B1ol-57f287)](#language)
+[![Data](https://img.shields.io/badge/processing-local%20only-949ba4)](#data--privacy)
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+</div>
+
+---
+
+Every message you send gets deleted once it is older than the timer you set. No message ever sits
+in a channel longer than you decided, and you can turn the whole thing off with one switch in the
+popup.
+
+<p align="center">
+  <img src="docs/screenshot.png" width="330" alt="Popup with toggle, global timer, purge option, language selector and status panel" />
+  <br />
+  <sub>The popup right after installation: enabled, 15-minute timer, no session token seen yet.</sub>
+</p>
+
+## Highlights
+
+- ⏱ **One global timer** — 30 s, 1 min, 2 min, 5 min, 10 min, 15 min, 20 min, 30 min, 1 h, or a
+  custom value in minutes. Changing it re-schedules everything already queued.
+- 🗑 **Only your messages** — the add-on resolves your account first and drops anything authored by
+  someone else. Message *content* is never stored or transmitted.
+- 💬 **Works in servers and DMs** — detection reads the message object from the app's React fiber, so
+  it does not depend on exact CSS class names.
+- 🔄 **Covers other devices too** — messages you send from the phone app or the desktop app are
+  picked up when they appear in your browser tab.
+- 🇬🇧🇪🇸 **English and Spanish UI**, chosen automatically from your browser language, with a manual
+  override in the popup.
+- 🛡 **Nothing leaves your machine** — the only network calls are Discord's own endpoints, needed to
+  delete your messages. No analytics, no telemetry, no update server.
+
+## How it works
+
+| Piece | Role |
+| --- | --- |
+| `content.js` | Watches the Discord DOM and reads each message row's `message` object from the React fiber (`id`, `channel_id`, `author.id`, `timestamp`), then forwards it to the background. |
+| `page-hook.js` | Optional script injected into the page realm that captures the exact response of `POST /api/vN/channels/{id}/messages` plus the session token. If Discord's CSP blocks it, the fiber path above already covers everything. |
+| `background.js` | Owns the persisted settings, learns the token and API version passively from Discord's traffic (`webRequest`), identifies you via `GET /users/@me`, keeps the queue with the global timer, and calls `DELETE /api/vN/channels/{channel}/messages/{id}` at two deletions per tick so rate limits stay comfortable. |
+| `popup.*` | The switch, the timer, the purge option, the language selector and a live status panel (queue size and countdown to the next deletion). |
+
+Deletion is attempted through Discord's own API with your session token, so the result is
+indistinguishable from clicking **Delete** yourself.
+
+## Install
+
+### From the add-on store
+
+Search for **Discord Auto-Delete** on [addons.mozilla.org](https://addons.mozilla.org/) and click
+*Add to Firefox*. (The listing is pending approval; use the unpacked route below until it is live.)
+
+### Unpacked (personal use)
+
+1. Open `about:debugging#/runtime/this-firefox`.
+2. Click **Load Temporary Add-on…** and pick `manifest.json` from this folder.
+3. Open or reload Discord in a tab. The icon appears in the extensions bar.
+
+Temporary add-ons disappear when Firefox restarts. To keep it installed permanently, Firefox needs a
+signed build: use **Firefox Developer Edition** with `xpinstall.signatures.required = false` in
+`about:config`, or sign the package through AMO.
+
+To build the package:
+
+```powershell
+pwsh -NoProfile -File scripts/package.ps1     # writes dist/discord-auto-delete-<version>.xpi
+```
+
+## Configuration
+
+| Control | Effect |
+| --- | --- |
+| **Toggle** | Enables or disables deletion. Turning it off clears the queue immediately. |
+| **Global timer** | Age after which your messages are deleted. Changing it re-schedules queued messages. |
+| **Delete already-expired messages when Discord opens** | On load, removes your messages that are already past the timer. If off, those are ignored. |
+| **Language** | *Automatic (browser)*, *English* or *Español*. The choice is persisted and applies to every popup you open. |
+| **Delete queued now** | Forces the pending deletions to run immediately. |
+
+The status panel shows the enabled state, whether the session token has been captured, which account
+it belongs to, how many messages are queued and how long until the next one goes.
+
+## Data & privacy
+
+Declared in `browser_specific_settings.gecko.data_collection_permissions`:
+
+```json
+"data_collection_permissions": {
+  "required": ["authenticationInfo", "personallyIdentifyingInfo"],
+  "optional": []
+}
+```
+
+- **authenticationInfo** — your Discord session token, read passively from the browser's own requests
+  to Discord and kept only in the background's memory. It is never persisted, never logged and never
+  sent anywhere except Discord.
+- **personallyIdentifyingInfo** — your user id and username, fetched from `/users/@me` to make sure
+  only your messages are deleted. Memory only.
+
+Persisted settings (`storage.local`) are just the enabled flag, the timer length, the purge option
+and the UI language. The extension has no analytics, no remote code and only asks for
+`storage`, `webRequest` and `https://discord.com/*` / `https://discordapp.com/*`.
+
+## Requirements
+
+- Firefox **140** or newer (desktop), Firefox for Android **142** or newer — the manifest key
+  `data_collection_permissions`, required by AMO validation, does not exist below those versions.
+- A logged-in Discord tab must be open: detection and deletion run while that tab is alive. Pending
+  items are re-computed when you reload Discord.
+
+## Limitations worth knowing
+
+- Automating a user account outside the official client is not sanctioned by Discord's terms of
+  service; the extension touches only your own messages, but use a secondary account if that matters
+  to you.
+- Deletion is permanent — Discord offers no undo. Keep the timer above the point where you would want
+  to edit or reply to a message.
+- The Discord tab must stay open for new messages to be detected; if it is closed the countdown
+  effectively pauses until the page loads again.
+
+## Development
+
+```
+manifest.json              manifest, permissions, localized name, data-collection declaration
+_locales/en|es/messages.json  store name and description
+i18n.js                    es/en dictionaries, language resolution, DOM translation
+background.js              settings, token capture, identification, queue, deletions
+content.js                 message detection through the React fiber
+page-hook.js               optional in-page fetch hook (id, channel, timestamp, token)
+popup.html/css/js          popup interface
+icons/                     toolbar and store icons (16–256 px) + vector source
+tools/make-icons.ps1       regenerates the PNGs from the hand-drawn vector
+scripts/package.ps1        builds the .xpi (only the files Firefox needs)
+tests/run.mjs              offline logic tests (queue, timer, purge, i18n, manifest)
+docs/                      banner and popup screenshot used by this README
+```
+
+Run the test suite (no browser or Discord account required):
+
+```bash
+node tests/run.mjs
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
