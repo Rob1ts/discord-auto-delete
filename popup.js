@@ -10,6 +10,8 @@
 
 /* Discord Auto-Eliminar · popup (idioma: es/en con detección automática) */
 
+const api = globalThis.browser ?? globalThis.chrome;
+
 const els = {
   toggle: document.getElementById('toggle'),
   delay: document.getElementById('delay'),
@@ -35,8 +37,18 @@ let timer = null;
 
 const t = (key, params) => AD_I18N.t(key, lang, params);
 
-function send(type, patch) {
-  return browser.runtime.sendMessage(patch ? { type, patch } : { type });
+async function send(type, patch) {
+  try {
+    return await api.runtime.sendMessage(patch ? { type, patch } : { type });
+  } catch {
+    return null; // background not reachable: keep the popup alive
+  }
+}
+
+async function apply(type, patch) {
+  const st = await send(type, patch);
+  if (st) render(st);
+  return st;
 }
 
 function fmt(ms) {
@@ -96,37 +108,30 @@ async function refresh() {
   render(st);
 }
 
-els.toggle.addEventListener('change', async () => {
-  render(await send('AD_SET', { enabled: els.toggle.checked }));
-});
+els.toggle.addEventListener('change', () => apply('AD_SET', { enabled: els.toggle.checked }));
 
-els.delay.addEventListener('change', async () => {
+els.delay.addEventListener('change', () => {
   if (els.delay.value === 'custom') {
     els.customWrap.hidden = false;
     return;
   }
-  render(await send('AD_SET', { delayMs: Number(els.delay.value) }));
+  return apply('AD_SET', { delayMs: Number(els.delay.value) });
 });
 
-els.applyCustom.addEventListener('click', async () => {
+els.applyCustom.addEventListener('click', () => {
   const min = Number(els.customMin.value);
   if (!Number.isFinite(min) || min <= 0) return;
-  render(await send('AD_SET', { delayMs: Math.max(1000, Math.round(min * 60000)) }));
+  return apply('AD_SET', { delayMs: Math.max(1000, Math.round(min * 60000)) });
 });
 
-els.purgeOld.addEventListener('change', async () => {
-  render(await send('AD_SET', { purgeOld: els.purgeOld.checked }));
-});
+els.purgeOld.addEventListener('change', () => apply('AD_SET', { purgeOld: els.purgeOld.checked }));
 
 els.lang.addEventListener('change', async () => {
-  const st = await send('AD_SET', { lang: els.lang.value });
+  const st = await apply('AD_SET', { lang: els.lang.value });
   applyLang(st?.lang ?? els.lang.value);
-  render(st);
 });
 
-els.purgeNow.addEventListener('click', async () => {
-  render(await send('AD_PURGE_NOW'));
-});
+els.purgeNow.addEventListener('click', () => apply('AD_PURGE_NOW'));
 
 (async () => {
   const st = await send('AD_GET_STATUS');
@@ -142,4 +147,4 @@ els.purgeNow.addEventListener('click', async () => {
   }, 1000);
 })();
 
-window.addEventListener('unload', () => clearInterval(timer));
+window.addEventListener('pagehide', () => clearInterval(timer));

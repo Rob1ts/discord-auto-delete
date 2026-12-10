@@ -22,6 +22,8 @@ Thanks for taking a look. A few notes that keep this add-on safe to review.
 2. **Load Temporary Add-on…** → pick `manifest.json`.
 3. Reload Discord. Console logs are prefixed with `[auto-delete/bg]` and `[auto-delete/cs]`.
 
+For Chrome, run `scripts/package.ps1` and load `dist/chrome` unpacked in `chrome://extensions`.
+
 ## Tests
 
 ```bash

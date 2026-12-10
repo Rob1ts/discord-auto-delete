@@ -4,6 +4,41 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 1.2.0
+
+### Added
+- **Chrome / Edge build** (Manifest V3): `chrome/manifest.json` with a service worker,
+  `host_permissions` and `web_accessible_resources`. The same source files run on both browsers
+  through `globalThis.browser ?? globalThis.chrome`, with promise/callback storage helpers and the
+  `sendResponse` bridge on Chrome.
+- The queue, the dedupe set and the session token are mirrored to the in-memory `storage.session`,
+  so a Chrome service-worker restart no longer loses them (still never written to disk).
+- A 30-second `alarms` wake-up keeps the service worker working in Chrome.
+- `scripts/package.ps1` also builds `dist/discord-auto-delete-chrome-<version>.zip` and the unpacked
+  `dist/chrome/` folder.
+
+### Fixed
+- Only your own messages are queued: an unresolved identity or a missing author id now defers the
+  message instead of accepting it.
+- Deletions are retried with exponential backoff and honour Discord's `retry-after` on `429`; a
+  stale token is dropped on `401` so it can be captured again.
+- Detection reads the React fiber through `wrappedJSObject`, so it works in Firefox content scripts,
+  and message timestamps are read without relying on `instanceof Date`.
+- The in-page bridge only accepts messages from the same window and origin, validates snowflake
+  ids and removes the nonce from the DOM once the hook is loaded.
+- `page-hook.js` only forwards the authorization header of Discord requests.
+- The identity is re-resolved when the token changes, disabling the extension clears the dedupe
+  set, and invalid settings patches (`NaN` timer, unknown language) are rejected.
+- The periodic DOM scan skips elements it already visited; the popup survives an unreachable
+  background and closes on `pagehide`.
+- Accessibility: the switch has an `aria-label` and a visible focus ring.
+- The extension name is now "Discord Auto-Delete" in both locales.
+
+### Changed
+- "Delete queued now" drains the whole queue instead of two messages per tick.
+- Tests now cover the page hook, the popup, the retry path, the unresolved-author case, the Chrome
+  manifest and the packaging script (104 checks).
+
 ## 1.1.0
 
 ### Added

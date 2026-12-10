@@ -11,7 +11,14 @@
 /* Discord Auto-Delete · extension background worker
  * Handles: persisted settings, Discord token capture, user identification,
  * the message queue with the global timer, and the actual deletions via the API.
+ * Runs both as a persistent background page (Firefox, MV2) and as a service worker
+ * (Chrome, MV3), so the queue is mirrored to in-memory session storage and Chrome gets
+ * alarms to wake the worker up.
  */
+
+const api = globalThis.browser ?? globalThis.chrome;
+const IS_FIREFOX = typeof globalThis.browser !== 'undefined';
+const IS_SERVICE_WORKER = typeof globalThis.ServiceWorkerGlobalScope !== 'undefined';
 
 const DEFAULTS = {
   enabled: true,
@@ -22,6 +29,12 @@ const DEFAULTS = {
 
 const TICK_MS = 400;
 const DELETE_PER_TICK = 2;
+const DELETE_PER_WAKE = 20;
+const MAX_ATTEMPTS = 5;
+const RETRY_BASE_MS = 5000;
+const RETRY_MAX_MS = 15 * 60 * 1000;
+const SEEN_LIMIT = 20000;
+const WAKE_ALARM = 'ad-tick';
 
 const state = {
   settings: { ...DEFAULTS },
@@ -29,7 +42,7 @@ const state = {
   apiBase: 'https://discord.com/api/v10',
   me: null,
   username: null,
-  pending: new Map(), // id -> { channelId, timestamp, deleteAt }
+  pending: new Map(), // id -> { channelId, timestamp, deleteAt, attempts }
   seen: new Set(),
   lastResult: null,
 };
@@ -37,42 +50,153 @@ const state = {
 const log = (...a) => console.log('[auto-delete/bg]', ...a);
 const warn = (...a) => console.warn('[auto-delete/bg]', ...a);
 
+/* ---------------- storage helpers (Firefox promises, Chrome callbacks) ---------------- */
+function storageGet(area, keys) {
+  const target = api.storage?.[area];
+  if (!target) return Promise.resolve({});
+  if (IS_FIREFOX) {
+    try {
+      return Promise.resolve(target.get(keys)).catch(() => ({}));
+    } catch {
+      return Promise.resolve({});
+    }
+  }
+  return new Promise((resolve) => {
+    try {
+      target.get(keys, (value) => {
+        void api.runtime.lastError;
+        resolve(value ?? {});
+      });
+    } catch {
+      resolve({});
+    }
+  });
+}
+
+function storageSet(area, value) {
+  const target = api.storage?.[area];
+  if (!target) return Promise.resolve();
+  if (IS_FIREFOX) {
+    try {
+      return Promise.resolve(target.set(value)).catch(() => {});
+    } catch {
+      return Promise.resolve();
+    }
+  }
+  return new Promise((resolve) => {
+    try {
+      target.set(value, () => {
+        void api.runtime.lastError;
+        resolve();
+      });
+    } catch {
+      resolve();
+    }
+  });
+}
+
+/* ---------------- queue persistence across background restarts ---------------- */
+/* storage.session lives in memory only: the token and the queue survive a Chrome
+ * service-worker restart but never touch the disk. */
+let persistTimer = null;
+
+function schedulePersist() {
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    persistQueue();
+  }, 200);
+}
+
+async function persistQueue() {
+  await storageSet('session', {
+    pending: [...state.pending],
+    seen: [...state.seen],
+    token: state.token,
+  });
+}
+
+async function restoreQueue() {
+  const saved = await storageGet('session', ['pending', 'seen', 'token']);
+  if (Array.isArray(saved.pending)) {
+    for (const [id, info] of saved.pending) state.pending.set(String(id), info);
+  }
+  if (Array.isArray(saved.seen)) {
+    for (const id of saved.seen) state.seen.add(String(id));
+  }
+  if (typeof saved.token === 'string' && saved.token) state.token = saved.token;
+}
+
 /* ---------------- settings ---------------- */
+const validDelay = (ms) => Number.isFinite(ms) && ms >= 1000;
+const validLang = (lang) => ['auto', 'es', 'en'].includes(lang);
+
 async function loadSettings() {
-  const stored = await browser.storage.local.get(Object.keys(DEFAULTS));
+  const stored = await storageGet('local', Object.keys(DEFAULTS));
   state.settings = { ...DEFAULTS, ...stored };
-  if (!Number.isFinite(state.settings.delayMs) || state.settings.delayMs < 1000) {
+  if (!validDelay(state.settings.delayMs)) {
     state.settings.delayMs = DEFAULTS.delayMs;
   }
-  if (!['auto', 'es', 'en'].includes(state.settings.lang)) {
+  state.settings.delayMs = Math.round(state.settings.delayMs);
+  if (!validLang(state.settings.lang)) {
     state.settings.lang = DEFAULTS.lang;
   }
+  state.settings.enabled = state.settings.enabled !== false;
+  state.settings.purgeOld = state.settings.purgeOld !== false;
+}
+
+/* Anything coming from the popup (or any other sender) is untrusted: keep only known keys
+ * with sane values, otherwise a NaN timer would freeze the queue forever. */
+function sanitizePatch(patch) {
+  const clean = {};
+  if (!patch || typeof patch !== 'object') return clean;
+  if ('enabled' in patch) clean.enabled = patch.enabled !== false;
+  if ('purgeOld' in patch) clean.purgeOld = patch.purgeOld !== false;
+  if ('delayMs' in patch) {
+    const ms = Number(patch.delayMs);
+    if (validDelay(ms)) clean.delayMs = Math.round(ms);
+  }
+  if ('lang' in patch && validLang(patch.lang)) clean.lang = patch.lang;
+  return clean;
+}
+
+function clearQueue() {
+  state.pending.clear();
+  state.seen.clear();
+  schedulePersist();
 }
 
 async function saveSettings(patch) {
-  state.settings = { ...state.settings, ...patch };
-  await browser.storage.local.set(patch);
-  if ('delayMs' in patch) rescheduleAll();
-  if ('enabled' in patch && !state.settings.enabled) {
-    state.pending.clear();
-  }
+  const clean = sanitizePatch(patch);
+  if (!Object.keys(clean).length) return state.settings;
+  state.settings = { ...state.settings, ...clean };
+  await storageSet('local', clean);
+  if ('delayMs' in clean) rescheduleAll();
+  if ('enabled' in clean && !state.settings.enabled) clearQueue();
+  return state.settings;
 }
 
 /* ---------------- token and API base taken from Discord's own traffic ---------------- */
-browser.webRequest.onSendHeaders.addListener(
+function setToken(raw) {
+  const cleaned = String(raw ?? '').replace(/^(Bearer|token)\s+/i, '').trim();
+  if (!cleaned || cleaned === state.token) return false;
+  state.token = cleaned;
+  // A new token can belong to another account: never keep the previous identity.
+  state.me = null;
+  state.username = null;
+  log('token captured');
+  schedulePersist();
+  identifySelf();
+  return true;
+}
+
+api.webRequest.onSendHeaders.addListener(
   (details) => {
     const url = details.url ?? '';
     const m = url.match(/^(https?:\/\/[^/]+\/api\/v\d+)/i);
     if (m) state.apiBase = m[1];
     const auth = (details.requestHeaders ?? []).find((h) => /^authorization$/i.test(h.name));
-    if (auth?.value) {
-      const cleaned = String(auth.value).replace(/^(Bearer|token)\s+/i, '').trim();
-      if (cleaned && cleaned !== state.token) {
-        state.token = cleaned;
-        log('token captured');
-        identifySelf();
-      }
-    }
+    if (auth?.value) setToken(auth.value);
   },
   { urls: ['https://discord.com/api/*', 'https://discordapp.com/api/*'] },
   ['requestHeaders']
@@ -82,6 +206,14 @@ async function identifySelf(force = false) {
   if (!state.token || (state.me && !force)) return false;
   try {
     const res = await fetch(`${state.apiBase}/users/@me`, { headers: { Authorization: state.token } });
+    if (res.status === 401) {
+      state.token = null;
+      state.me = null;
+      state.username = null;
+      schedulePersist();
+      warn('users/@me rejected the token');
+      return false;
+    }
     if (!res.ok) { warn('users/@me returned', res.status); return false; }
     const me = await res.json();
     if (me?.id) {
@@ -105,40 +237,53 @@ function rescheduleAll() {
   for (const info of state.pending.values()) {
     info.deleteAt = computeDeleteAt(info.timestamp);
   }
+  schedulePersist();
+}
+
+function pruneSeen() {
+  if (state.seen.size <= SEEN_LIMIT) return;
+  // insertion order = detection order: drop the oldest ids that are not still queued
+  for (const id of state.seen) {
+    if (state.seen.size <= SEEN_LIMIT / 2) break;
+    if (!state.pending.has(id)) state.seen.delete(id);
+  }
 }
 
 function rememberSeen(id) {
   state.seen.add(id);
-  if (state.seen.size > 20000) {
-    for (const id of state.seen) if (!state.pending.has(id)) state.seen.delete(id);
-  }
+  pruneSeen();
 }
 
 function enqueue({ id, channelId, timestamp, authorId }) {
-  if (!state.settings.enabled) return false;
-  if (!id || !channelId) return false;
-  if (state.seen.has(String(id))) return false;
+  if (!state.settings.enabled) return { added: false };
+  if (!id || !channelId) return { added: false };
 
-  // own messages only: if we know who you are and the author is someone else, drop it
-  if (state.me && authorId && String(authorId) !== state.me) return false;
+  const key = String(id);
+  if (state.seen.has(key)) return { added: false };
+
+  // Own messages only: without a resolved identity we cannot tell whose message it is.
+  if (!state.me || !authorId) return { added: false, retry: true };
+  if (String(authorId) !== state.me) return { added: false };
 
   const ts = Number.isFinite(timestamp) ? timestamp : Date.now();
   const deleteAt = computeDeleteAt(ts);
   if (!state.settings.purgeOld && deleteAt <= Date.now()) {
-    rememberSeen(String(id)); // already expired at load time: leave it alone
-    return false;
+    rememberSeen(key); // already expired at load time: leave it alone
+    schedulePersist();
+    return { added: false };
   }
 
-  rememberSeen(String(id));
-  state.pending.set(String(id), { channelId, timestamp: ts, deleteAt });
-  return true;
+  rememberSeen(key);
+  state.pending.set(key, { channelId, timestamp: ts, deleteAt, attempts: 0 });
+  schedulePersist();
+  return { added: true };
 }
 
 async function deleteMessage(channelId, id) {
   if (!state.token) {
     state.lastResult = { id, ok: false, reason: 'no session token (open Discord and reload)' };
     warn('no token, cannot delete', id);
-    return;
+    return { ok: false, retryAfterMs: 0 };
   }
   try {
     const res = await fetch(`${state.apiBase}/channels/${channelId}/messages/${id}`, {
@@ -148,65 +293,135 @@ async function deleteMessage(channelId, id) {
     if (res.ok || res.status === 404) {
       state.lastResult = { id, ok: true, at: Date.now() };
       log('deleted', id);
-      return;
+      return { ok: true, retryAfterMs: 0 };
     }
+
+    let retryAfterMs = 0;
+    if (res.status === 429) {
+      const header = Number(res.headers?.get?.('retry-after'));
+      if (Number.isFinite(header) && header > 0) {
+        retryAfterMs = header * 1000;
+      } else {
+        try {
+          const body = await res.json();
+          const ra = Number(body?.retry_after);
+          if (Number.isFinite(ra) && ra > 0) retryAfterMs = ra * 1000;
+        } catch { /* no usable body: fall back to the exponential backoff */ }
+      }
+    }
+    if (res.status === 401) {
+      // stale token: drop it so the next Discord request can capture a fresh one
+      state.token = null;
+      state.me = null;
+      state.username = null;
+      schedulePersist();
+    }
+
     state.lastResult = { id, ok: false, reason: `HTTP ${res.status}`, at: Date.now() };
     warn('could not delete', id, 'HTTP', res.status);
+    return { ok: false, retryAfterMs };
   } catch (e) {
     state.lastResult = { id, ok: false, reason: e?.message ?? 'network error', at: Date.now() };
     warn('network error deleting', id, e?.message ?? e);
+    return { ok: false, retryAfterMs: 0 };
+  }
+}
+
+function retryDelay(attempts, retryAfterMs) {
+  if (retryAfterMs > 0) return retryAfterMs;
+  return Math.min(RETRY_BASE_MS * 2 ** Math.max(0, attempts - 1), RETRY_MAX_MS);
+}
+
+let ticking = false;
+async function processQueue(budget = DELETE_PER_TICK) {
+  if (ticking) return;
+  if (!state.settings.enabled) return;
+  ticking = true;
+  try {
+    await ready;
+    if (!state.token) return;
+    if (!state.me) await identifySelf();
+
+    const now = Date.now();
+    const due = [];
+    for (const [id, info] of state.pending) {
+      if (due.length >= budget) break;
+      if (info.deleteAt <= now) due.push([id, info]);
+    }
+    // take them out first so a failure can be re-inserted without being retried twice in this pass
+    for (const [id] of due) state.pending.delete(id);
+
+    for (const [id, info] of due) {
+      const res = await deleteMessage(info.channelId, id);
+      if (res.ok || state.pending.has(id)) continue;
+
+      const attempts = (info.attempts ?? 0) + 1;
+      if (attempts > MAX_ATTEMPTS) {
+        warn('giving up on', id, 'after', attempts - 1, 'attempts');
+        continue;
+      }
+      const delay = retryDelay(attempts, res.retryAfterMs);
+      state.pending.set(id, { ...info, attempts, deleteAt: Date.now() + delay });
+      log('will retry', id, 'in', delay, 'ms (attempt', attempts + ')');
+    }
+    schedulePersist();
+  } finally {
+    ticking = false;
   }
 }
 
 let tickTimer = null;
 function startWorker() {
   if (tickTimer) return;
-  tickTimer = setInterval(async () => {
-    if (!state.settings.enabled) return;
-    if (!state.token && !state.me) await identifySelf();
-    if (!state.token) return;
+  tickTimer = setInterval(processQueue, TICK_MS);
+}
 
-    const now = Date.now();
-    let budget = DELETE_PER_TICK;
-    for (const [id, info] of state.pending) {
-      if (budget <= 0) break;
-      if (info.deleteAt <= now) {
-        state.pending.delete(id);
-        await deleteMessage(info.channelId, id);
-        budget--;
-      }
-    }
-  }, TICK_MS);
+/* Chrome kills the service worker when it is idle: an alarm wakes it up every 30 s
+ * (the minimum period) and the restored queue keeps working across restarts. */
+if (IS_SERVICE_WORKER && api.alarms) {
+  api.alarms.onAlarm.addListener((alarm) => {
+    if (alarm?.name === WAKE_ALARM) processQueue(DELETE_PER_WAKE);
+  });
+  try {
+    api.alarms.create(WAKE_ALARM, { periodInMinutes: 0.5 });
+  } catch (e) {
+    warn('could not create the wake-up alarm', e?.message ?? e);
+  }
 }
 
 /* ---------------- messages from the content script and the popup ---------------- */
-browser.runtime.onMessage.addListener((msg, sender) => {
+/* Firefox supports returning a promise; Chrome needs sendResponse plus a `true` return. */
+function respond(promise, sendResponse) {
+  if (IS_FIREFOX) return promise;
+  Promise.resolve(promise).then(
+    (value) => sendResponse(value),
+    () => sendResponse(undefined)
+  );
+  return true;
+}
+
+api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg.type !== 'string') return;
 
   switch (msg.type) {
     case 'AD_MSG_SEEN': {
-      const added = enqueue(msg.payload ?? {});
-      return Promise.resolve({ ok: true, added });
+      return respond(Promise.resolve({ ok: true, ...enqueue(msg.payload ?? {}) }), sendResponse);
     }
 
     case 'AD_GET_STATUS':
-      return Promise.resolve(statusSnapshot());
+      return respond(Promise.resolve(statusSnapshot()), sendResponse);
 
     case 'AD_SET':
-      return saveSettings(msg.patch ?? {}).then(() => statusSnapshot());
+      return respond(saveSettings(msg.patch ?? {}).then(() => statusSnapshot()), sendResponse);
 
     case 'AD_PURGE_NOW': {
       for (const info of state.pending.values()) info.deleteAt = 0;
-      return Promise.resolve(statusSnapshot());
+      return respond(processQueue(Number.POSITIVE_INFINITY).then(() => statusSnapshot()), sendResponse);
     }
 
     case 'AD_TOKEN_FROM_PAGE': {
-      const cleaned = String(msg.token ?? '').replace(/^(Bearer|token)\s+/i, '').trim();
-      if (cleaned && cleaned !== state.token) {
-        state.token = cleaned;
-        identifySelf();
-      }
-      return Promise.resolve({ ok: true });
+      setToken(msg.token);
+      return respond(Promise.resolve({ ok: true }), sendResponse);
     }
 
     default:
@@ -233,8 +448,13 @@ function statusSnapshot() {
   };
 }
 
-(async () => {
+const ready = (async () => {
   await loadSettings();
+  await restoreQueue();
+})().catch((e) => warn('startup failed', e?.message ?? e));
+
+(async () => {
+  await ready;
   await identifySelf();
   startWorker();
   log('background ready', state.settings);

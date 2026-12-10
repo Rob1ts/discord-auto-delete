@@ -13,12 +13,14 @@
  */
 
 const AD_I18N = (() => {
+  const api = globalThis.browser ?? globalThis.chrome;
   const FALLBACK = 'en';
 
   const DICT = {
     en: {
       title: 'Discord Auto-Delete',
       heading: 'Auto-delete messages',
+      toggle_label: 'Enable auto-delete',
       timer_label: 'Global timer',
       preset_30s: '30 seconds',
       preset_1m: '1 minute',
@@ -39,8 +41,7 @@ const AD_I18N = (() => {
       purge_old_label: 'Delete already-expired messages when Discord opens',
       purge_old_hint: 'If off, messages already past the timer are ignored when reloading.',
       language_label: 'Language',
-      language_auto: 'Automatic (browser)',
-      status_title: 'Status',
+      language_auto: 'Automatic (browser)',      status_title: 'Status',
       st_state: 'State',
       st_session: 'Session',
       st_user: 'User',
@@ -61,6 +62,7 @@ const AD_I18N = (() => {
     es: {
       title: 'Discord Auto-Eliminar',
       heading: 'Auto-eliminar mensajes',
+      toggle_label: 'Activar auto-eliminado',
       timer_label: 'Temporizador global',
       preset_30s: '30 segundos',
       preset_1m: '1 minuto',
@@ -106,7 +108,7 @@ const AD_I18N = (() => {
     if (preference === 'es' || preference === 'en') return preference;
     let ui = FALLBACK;
     try {
-      if (typeof browser !== 'undefined' && browser.i18n?.getUILanguage) ui = browser.i18n.getUILanguage() || FALLBACK;
+      if (typeof api !== 'undefined' && api?.i18n?.getUILanguage) ui = api.i18n.getUILanguage() || FALLBACK;
       else if (typeof navigator !== 'undefined') ui = navigator.language || FALLBACK;
     } catch {}
     const base = String(ui).toLowerCase().split('-')[0];
@@ -119,7 +121,7 @@ const AD_I18N = (() => {
     return String(template).replace(/\{\{(\w+)\}\}/g, (_, name) => (params[name] ?? `{{${name}}}`));
   }
 
-  /* Traduce el DOM: data-i18n, data-i18n-placeholder y data-i18n-title */
+  /* Traduce el DOM: data-i18n, data-i18n-placeholder, data-i18n-title y data-i18n-aria */
   function apply(lang, root) {
     const scope = root ?? document;
     scope.querySelectorAll('[data-i18n]').forEach((el) => {
@@ -130,6 +132,9 @@ const AD_I18N = (() => {
     });
     scope.querySelectorAll('[data-i18n-title]').forEach((el) => {
       el.title = t(el.dataset.i18nTitle, lang);
+    });
+    scope.querySelectorAll('[data-i18n-aria]').forEach((el) => {
+      el.setAttribute('aria-label', t(el.dataset.i18nAria, lang));
     });
   }
 

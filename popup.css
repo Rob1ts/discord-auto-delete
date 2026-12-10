@@ -110,6 +110,7 @@ footer {
   position: absolute; inset: 0; cursor: pointer;
   background: #4e5058; border-radius: 999px; transition: .18s;
 }
+.switch input:focus-visible + .slider { outline: 2px solid var(--accent); outline-offset: 2px; }
 .slider::before {
   content: ""; position: absolute; height: 18px; width: 18px; left: 3px; top: 3px;
   background: #fff; border-radius: 50%; transition: .18s;

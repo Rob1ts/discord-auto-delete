@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Icono original: cuenta atrás alrededor de una burbuja de chat que se va a la papelera.
+<!-- SPDX-License-Identifier: GPL-3.0-only
+     SPDX-FileCopyrightText: 2026 Rob1ts
+     Icono original: cuenta atrás alrededor de una burbuja de chat que se va a la papelera.
      Fuente de diseño de icons/icon-*.png; regenera los PNG con tools/make-icons.ps1 -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
   <rect x="4" y="4" width="120" height="120" rx="26" fill="#2b2d31"/>
