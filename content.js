@@ -20,26 +20,41 @@ const api = globalThis.browser ?? globalThis.chrome;
 const MARKER = '__adHook';
 const SCAN_LIMIT = 3000;
 const SCAN_INTERVAL_MS = 4000;
+const RETRY_INTERVAL_MS = 1000;
+const RETRY_LIMIT = 120;
+const CHECK_TTL_MS = 30000;
 const SEEN_LIMIT = 20000;
 
 const seen = new Set();
-const visited = new WeakSet();
+const retries = new Map(); // id -> { msg, attempts }
+const inFlight = new Set();
+const checked = new WeakMap(); // element -> last fiber inspection timestamp
+let scanIndex = 0;
 let enabled = true;
 
 const log = (...a) => console.log('[auto-delete/cs]', ...a);
 
 /* ---------------- settings ---------------- */
+function setEnabled(value) {
+  enabled = value !== false;
+  if (!enabled) {
+    retries.clear();
+    return;
+  }
+  startScanning();
+}
+
 async function refreshSettings() {
-  const stored = await api.storage.local.get(['enabled']);
-  enabled = stored.enabled !== false;
-  if (enabled) startScanning();
+  try {
+    const stored = await api.storage.local.get(['enabled']);
+    setEnabled(stored?.enabled !== false);
+  } catch (e) {
+    log('could not read settings', e?.message ?? e);
+  }
 }
 
 api.storage.local.onChanged?.addListener((changes) => {
-  if ('enabled' in changes) {
-    enabled = changes.enabled.newValue !== false;
-    if (enabled) startScanning();
-  }
+  if ('enabled' in changes) setEnabled(changes.enabled.newValue !== false);
 });
 
 /* ---------------- reading the message from the React fiber ---------------- */
@@ -59,8 +74,8 @@ function messageFromFiber(el, maxDepth = 12) {
     for (let depth = 0; fiber && depth < maxDepth; depth++, fiber = fiber.return) {
       const m = fiber.memoizedProps?.message;
       if (m && typeof m.id === 'string' && m.author?.id) {
-        const type = m.type ?? 0;
-        if (typeof type === 'number' && type > 21) continue; // skip system messages
+        // The author check in the background keeps only your own messages, so no
+        // hard-coded message-type whitelist is needed here.
         // the timestamp comes from the page realm: instanceof Date is unreliable, duck-type it
         const ts = m.timestamp;
         const born = typeof ts?.getTime === 'function' ? ts.getTime() : Number(Date.parse(ts ?? ''));
@@ -84,27 +99,111 @@ const TARGETS = [
   '[class*="message-"]',
   '[role="article"]',
 ];
+const TARGET_SELECTOR = TARGETS.join(',');
 
-/* An id is only kept once the background accepted it: if the identity was not resolved yet,
- * the message is retried on the next scan instead of being lost. */
-function sendToBackground(msg) {
+/* ---------------- sending to the background ---------------- */
+function sendRuntime(message) {
+  try {
+    const result = api.runtime.sendMessage(message);
+    if (result && typeof result.catch === 'function') result.catch(() => {});
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+function rememberSeen(id) {
+  seen.add(id);
+  while (seen.size > SEEN_LIMIT) {
+    const oldest = seen.values().next().value;
+    if (oldest === undefined) break;
+    seen.delete(oldest);
+  }
+}
+
+/* An id is only kept once the background accepted it (or rejected it as foreign/duplicate):
+ * if the identity was not resolved yet, the message is retried until it is. */
+function transmit(msg, retrying) {
   if (!msg?.id || !msg.channelId) return;
-  if (seen.has(msg.id)) return;
-  seen.add(msg.id); // avoids sending the same row twice while the reply is in flight
+  if (inFlight.has(msg.id)) return;
+  if (retrying) {
+    if (seen.has(msg.id)) { retries.delete(msg.id); return; }
+  } else if (seen.has(msg.id) || retries.has(msg.id)) {
+    return;
+  }
+  inFlight.add(msg.id);
 
-  api.runtime
-    .sendMessage({ type: 'AD_MSG_SEEN', payload: msg })
+  const scheduleRetry = () => {
+    seen.delete(msg.id);
+    if (!enabled) { retries.delete(msg.id); return; }
+    const attempts = (retries.get(msg.id)?.attempts ?? 0) + 1;
+    if (attempts <= RETRY_LIMIT) {
+      retries.set(msg.id, { msg, attempts });
+    } else {
+      retries.delete(msg.id);
+      rememberSeen(msg.id);
+    }
+  };
+
+  let request;
+  try {
+    request = api.runtime.sendMessage({ type: 'AD_MSG_SEEN', payload: msg });
+  } catch {
+    request = Promise.reject(new Error('runtime unavailable'));
+  }
+
+  Promise.resolve(request)
     .then((res) => {
-      if (res?.retry) seen.delete(msg.id);
-      else if (seen.size > SEEN_LIMIT) seen.clear(); // the background keeps its own dedupe set
+      inFlight.delete(msg.id);
+      if (!enabled) { retries.delete(msg.id); return; }
+      if (res?.retry) {
+        scheduleRetry();
+        return;
+      }
+      if (res && res.ok !== false) {
+        rememberSeen(msg.id);
+        retries.delete(msg.id);
+        return;
+      }
+      scheduleRetry();
     })
-    .catch(() => { seen.delete(msg.id); /* the page may close before the background replies */ });
+    .catch(() => {
+      inFlight.delete(msg.id);
+      if (!enabled) { retries.delete(msg.id); return; }
+      scheduleRetry();
+    });
+}
+
+function sendToBackground(msg) {
+  transmit(msg, false);
+}
+
+function retryPending() {
+  if (!enabled || !retries.size) return;
+  for (const [id, entry] of [...retries]) {
+    if (inFlight.has(id)) continue;
+    transmit(entry.msg, true);
+  }
+}
+
+/* ---------------- scanning the Discord DOM ---------------- */
+function inspectRecent(el, maxDepth, now) {
+  const last = checked.get(el);
+  if (last !== undefined && now - last < CHECK_TTL_MS) return false;
+  checked.set(el, now);
+  const msg = messageFromFiber(el, maxDepth);
+  if (msg) {
+    sendToBackground(msg);
+    return true;
+  }
+  return false;
 }
 
 function scan(root) {
   if (!enabled || !(root instanceof Element)) return;
   try {
-    for (const el of [root, ...root.querySelectorAll(TARGETS.join(','))]) {
+    const nodes = [root, ...root.querySelectorAll(TARGET_SELECTOR)];
+    for (const el of nodes) {
       const msg = messageFromFiber(el);
       if (msg) sendToBackground(msg);
     }
@@ -115,13 +214,36 @@ function scan(root) {
 
 function scanAll() {
   if (!enabled || !document.body) return;
-  let n = 0;
-  for (const el of document.body.querySelectorAll('*')) {
-    if (n++ >= SCAN_LIMIT) break;
-    if (visited.has(el)) continue;
-    visited.add(el);
-    const msg = messageFromFiber(el, 6);
-    if (msg) sendToBackground(msg);
+  const now = Date.now();
+  try {
+    // Check likely message rows first, regardless of where they sit in a huge DOM tree.
+    for (const el of document.body.querySelectorAll(TARGET_SELECTOR)) {
+      inspectRecent(el, 12, now);
+    }
+
+    // Rotating fallback sweep over every element. Only fresh inspections count toward the
+    // budget, and the cursor advances so a large page is covered over several runs instead
+    // of re-checking the same first few nodes forever.
+    const all = document.body.querySelectorAll('*');
+    const total = all.length;
+    if (!total) return;
+    let inspected = 0;
+    let steps = 0;
+    let index = scanIndex % total;
+    while (steps < total && inspected < SCAN_LIMIT) {
+      const el = all[index];
+      index = (index + 1) % total;
+      steps++;
+      const last = checked.get(el);
+      if (last !== undefined && now - last < CHECK_TTL_MS) continue;
+      checked.set(el, now);
+      inspected++;
+      const msg = messageFromFiber(el, 6);
+      if (msg) sendToBackground(msg);
+    }
+    scanIndex = index;
+  } catch (e) {
+    log('scan failed', e?.message ?? e);
   }
 }
 
@@ -132,26 +254,22 @@ function scanAll() {
  */
 const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 const SNOWFLAKE = /^\d{17,20}$/;
+let hookReported = false;
+
+function reportHook(ok) {
+  if (hookReported) return;
+  hookReported = true;
+  sendRuntime({ type: 'AD_HOOK_STATUS', ok });
+}
 
 function injectPageHook() {
-  try {
-    const s = document.createElement('script');
-    s.src = api.runtime.getURL('page-hook.js');
-    s.dataset.nonce = nonce;
-    (document.head || document.documentElement).appendChild(s);
-    // the nonce must not stay readable in the DOM: any page script could forge messages with it
-    s.addEventListener('load', () => s.remove());
-  } catch (e) {
-    log('page hook not injected', e?.message ?? e);
-  }
-
   window.addEventListener('message', (ev) => {
     // only accept what this very window posted
     if (ev.source !== window || ev.origin !== window.location.origin) return;
     const data = ev.data;
-    if (!data || data[MARKER] !== nonce) return;
-    if (data.kind === 'token' && data.token) {
-      api.runtime.sendMessage({ type: 'AD_TOKEN_FROM_PAGE', token: data.token }).catch(() => {});
+    if (!data || typeof data !== 'object' || data[MARKER] !== nonce) return;
+    if (data.kind === 'token' && typeof data.token === 'string' && data.token) {
+      sendRuntime({ type: 'AD_TOKEN_FROM_PAGE', token: data.token });
       return;
     }
     if (data.kind === 'message' && data.message) {
@@ -169,6 +287,21 @@ function injectPageHook() {
       });
     }
   });
+
+  try {
+    const s = document.createElement('script');
+    s.src = api.runtime.getURL('page-hook.js');
+    s.dataset.nonce = nonce;
+    s.async = false;
+    const cleanup = () => { try { s.remove(); } catch {} };
+    // The nonce must not stay readable in the DOM: remove the tag on success or error.
+    s.addEventListener('load', () => { cleanup(); reportHook(true); }, { once: true });
+    s.addEventListener('error', () => { cleanup(); reportHook(false); }, { once: true });
+    (document.head || document.documentElement).appendChild(s);
+  } catch (e) {
+    log('page hook not injected', e?.message ?? e);
+    reportHook(false);
+  }
 }
 
 /* ---------------- startup ---------------- */
@@ -177,9 +310,11 @@ function startScanning() {
   if (scanningStarted || !document.body) return;
   scanningStarted = true;
   new MutationObserver((records) => {
+    if (!enabled) return;
     for (const r of records) for (const node of r.addedNodes) scan(node);
   }).observe(document.body, { childList: true, subtree: true });
   setInterval(scanAll, SCAN_INTERVAL_MS);
+  setInterval(retryPending, RETRY_INTERVAL_MS);
   scanAll();
   log('watching the Discord DOM');
 }

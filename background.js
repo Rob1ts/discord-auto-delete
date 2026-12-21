@@ -23,7 +23,7 @@ const IS_SERVICE_WORKER = typeof globalThis.ServiceWorkerGlobalScope !== 'undefi
 const DEFAULTS = {
   enabled: true,
   delayMs: 5 * 60 * 1000,   // global timer: 5 minutes
-  purgeOld: true,           // delete already-expired messages right away when Discord loads
+  purgeOld: true,           // delete older messages that are already past the timer
   lang: 'auto',             // 'auto' | 'es' | 'en'
 };
 
@@ -34,6 +34,7 @@ const MAX_ATTEMPTS = 5;
 const RETRY_BASE_MS = 5000;
 const RETRY_MAX_MS = 15 * 60 * 1000;
 const SEEN_LIMIT = 20000;
+const MAX_DELAY_MS = 365 * 24 * 60 * 60 * 1000; // 1 year, matches the popup limit
 const WAKE_ALARM = 'ad-tick';
 
 const state = {
@@ -42,9 +43,12 @@ const state = {
   apiBase: 'https://discord.com/api/v10',
   me: null,
   username: null,
+  accountId: null,
   pending: new Map(), // id -> { channelId, timestamp, deleteAt, attempts }
   seen: new Set(),
   lastResult: null,
+  detection: { messages: 0, lastAt: null, lastOrigin: null },
+  hook: null, // null | 'loaded' | 'blocked'
 };
 
 const log = (...a) => console.log('[auto-delete/bg]', ...a);
@@ -99,36 +103,68 @@ function storageSet(area, value) {
 /* storage.session lives in memory only: the token and the queue survive a Chrome
  * service-worker restart but never touch the disk. */
 let persistTimer = null;
+let persistChain = Promise.resolve();
 
 function schedulePersist() {
   if (persistTimer) return;
   persistTimer = setTimeout(() => {
     persistTimer = null;
-    persistQueue();
-  }, 200);
+    void persistQueue();
+  }, 100);
 }
 
-async function persistQueue() {
-  await storageSet('session', {
+function sessionSnapshot() {
+  return {
     pending: [...state.pending],
     seen: [...state.seen],
     token: state.token,
-  });
+    accountId: state.accountId,
+  };
+}
+
+function persistQueue() {
+  const snapshot = sessionSnapshot();
+  // Serialize writes so an older snapshot can never finish after a newer one.
+  persistChain = persistChain.catch(() => {}).then(() => storageSet('session', snapshot));
+  return persistChain;
+}
+
+function flushScheduledPersist() {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  return persistQueue();
 }
 
 async function restoreQueue() {
-  const saved = await storageGet('session', ['pending', 'seen', 'token']);
+  const saved = await storageGet('session', ['pending', 'seen', 'token', 'accountId']);
   if (Array.isArray(saved.pending)) {
-    for (const [id, info] of saved.pending) state.pending.set(String(id), info);
+    for (const entry of saved.pending) {
+      if (!Array.isArray(entry) || entry.length < 2) continue;
+      const [rawId, info] = entry;
+      if (rawId === undefined || rawId === null || !info || typeof info.channelId !== 'string') continue;
+      const timestamp = Number(info.timestamp);
+      const deleteAt = Number(info.deleteAt);
+      if (!Number.isFinite(timestamp) || !Number.isFinite(deleteAt)) continue;
+      const attempts = Number(info.attempts);
+      state.pending.set(String(rawId), {
+        channelId: info.channelId,
+        timestamp,
+        deleteAt,
+        attempts: Number.isFinite(attempts) ? attempts : 0,
+      });
+    }
   }
   if (Array.isArray(saved.seen)) {
-    for (const id of saved.seen) state.seen.add(String(id));
+    for (const id of saved.seen) if (id !== undefined && id !== null) state.seen.add(String(id));
   }
   if (typeof saved.token === 'string' && saved.token) state.token = saved.token;
+  if (typeof saved.accountId === 'string' && saved.accountId) state.accountId = saved.accountId;
 }
 
 /* ---------------- settings ---------------- */
-const validDelay = (ms) => Number.isFinite(ms) && ms >= 1000;
+const validDelay = (ms) => Number.isFinite(ms) && ms >= 1000 && ms <= MAX_DELAY_MS;
 const validLang = (lang) => ['auto', 'es', 'en'].includes(lang);
 
 async function loadSettings() {
@@ -202,30 +238,54 @@ api.webRequest.onSendHeaders.addListener(
   ['requestHeaders']
 );
 
-async function identifySelf(force = false) {
-  if (!state.token || (state.me && !force)) return false;
-  try {
-    const res = await fetch(`${state.apiBase}/users/@me`, { headers: { Authorization: state.token } });
-    if (res.status === 401) {
-      state.token = null;
-      state.me = null;
-      state.username = null;
-      schedulePersist();
-      warn('users/@me rejected the token');
-      return false;
+let identifyTask = null;
+
+function identifySelf(force = false) {
+  const token = state.token;
+  if (!token || (state.me && !force)) return Promise.resolve(false);
+  if (identifyTask && identifyTask.token === token) return identifyTask.promise;
+
+  const task = { token, promise: null };
+  task.promise = (async () => {
+    try {
+      const res = await fetch(`${state.apiBase}/users/@me`, { headers: { Authorization: token } });
+      // A newer token may have been captured while this request was in flight.
+      if (state.token !== token) return false;
+      if (res.status === 401) {
+        state.token = null;
+        state.me = null;
+        state.username = null;
+        schedulePersist();
+        warn('users/@me rejected the token');
+        return false;
+      }
+      if (!res.ok) { warn('users/@me returned', res.status); return false; }
+      const me = await res.json();
+      if (state.token !== token) return false;
+      if (me?.id) {
+        const nextId = String(me.id);
+        if (state.accountId && state.accountId !== nextId) {
+          // Messages queued under the previous account are not ours anymore.
+          if (state.pending.size || state.seen.size) warn('account changed; clearing pending queue');
+          state.pending.clear();
+          state.seen.clear();
+          state.lastResult = null;
+        }
+        state.accountId = nextId;
+        state.me = nextId;
+        state.username = me.username ?? null;
+        schedulePersist();
+        log('user identified:', state.me, state.username);
+        return true;
+      }
+    } catch (e) {
+      warn('users/@me failed', e?.message ?? e);
     }
-    if (!res.ok) { warn('users/@me returned', res.status); return false; }
-    const me = await res.json();
-    if (me?.id) {
-      state.me = String(me.id);
-      state.username = me.username ?? null;
-      log('user identified:', state.me, state.username);
-      return true;
-    }
-  } catch (e) {
-    warn('users/@me failed', e?.message ?? e);
-  }
-  return false;
+    return false;
+  })();
+  identifyTask = task;
+  task.promise.finally(() => { if (identifyTask === task) identifyTask = null; });
+  return task.promise;
 }
 
 /* ---------------- queue ---------------- */
@@ -268,8 +328,7 @@ function enqueue({ id, channelId, timestamp, authorId }) {
   const ts = Number.isFinite(timestamp) ? timestamp : Date.now();
   const deleteAt = computeDeleteAt(ts);
   if (!state.settings.purgeOld && deleteAt <= Date.now()) {
-    rememberSeen(key); // already expired at load time: leave it alone
-    schedulePersist();
+    // Ignored for now; not remembered so enabling purgeOld later can still act on it.
     return { added: false };
   }
 
@@ -280,7 +339,8 @@ function enqueue({ id, channelId, timestamp, authorId }) {
 }
 
 async function deleteMessage(channelId, id) {
-  if (!state.token) {
+  const token = state.token;
+  if (!token) {
     state.lastResult = { id, ok: false, reason: 'no session token (open Discord and reload)' };
     warn('no token, cannot delete', id);
     return { ok: false, retryAfterMs: 0 };
@@ -288,7 +348,7 @@ async function deleteMessage(channelId, id) {
   try {
     const res = await fetch(`${state.apiBase}/channels/${channelId}/messages/${id}`, {
       method: 'DELETE',
-      headers: { Authorization: state.token },
+      headers: { Authorization: token },
     });
     if (res.ok || res.status === 404) {
       state.lastResult = { id, ok: true, at: Date.now() };
@@ -309,7 +369,7 @@ async function deleteMessage(channelId, id) {
         } catch { /* no usable body: fall back to the exponential backoff */ }
       }
     }
-    if (res.status === 401) {
+    if (res.status === 401 && state.token === token) {
       // stale token: drop it so the next Discord request can capture a fresh one
       state.token = null;
       state.me = null;
@@ -333,41 +393,71 @@ function retryDelay(attempts, retryAfterMs) {
 }
 
 let ticking = false;
+let drainAll = false;
+let drainWaiters = [];
+
 async function processQueue(budget = DELETE_PER_TICK) {
   if (ticking) return;
   if (!state.settings.enabled) return;
   ticking = true;
   try {
     await ready;
+    if (!state.settings.enabled) return;
     if (!state.token) return;
     if (!state.me) await identifySelf();
 
-    const now = Date.now();
-    const due = [];
-    for (const [id, info] of state.pending) {
-      if (due.length >= budget) break;
-      if (info.deleteAt <= now) due.push([id, info]);
-    }
-    // take them out first so a failure can be re-inserted without being retried twice in this pass
-    for (const [id] of due) state.pending.delete(id);
-
-    for (const [id, info] of due) {
-      const res = await deleteMessage(info.channelId, id);
-      if (res.ok || state.pending.has(id)) continue;
-
-      const attempts = (info.attempts ?? 0) + 1;
-      if (attempts > MAX_ATTEMPTS) {
-        warn('giving up on', id, 'after', attempts - 1, 'attempts');
-        continue;
+    let remaining = budget;
+    while (true) {
+      const passBudget = drainAll ? Number.POSITIVE_INFINITY : remaining;
+      if (passBudget <= 0) break;
+      const now = Date.now();
+      const due = [];
+      for (const [id, info] of state.pending) {
+        if (due.length >= passBudget) break;
+        if (info.deleteAt <= now) due.push([id, info]);
       }
-      const delay = retryDelay(attempts, res.retryAfterMs);
-      state.pending.set(id, { ...info, attempts, deleteAt: Date.now() + delay });
-      log('will retry', id, 'in', delay, 'ms (attempt', attempts + ')');
+      if (!due.length) break;
+
+      // take them out first so a failure can be re-inserted without being retried twice in this pass
+      for (const [id] of due) state.pending.delete(id);
+
+      for (const [id, info] of due) {
+        const res = await deleteMessage(info.channelId, id);
+        if (res.ok || state.pending.has(id)) continue;
+
+        const attempts = (info.attempts ?? 0) + 1;
+        if (attempts > MAX_ATTEMPTS) {
+          warn('giving up on', id, 'after', attempts - 1, 'attempts');
+          continue;
+        }
+        const delay = retryDelay(attempts, res.retryAfterMs);
+        state.pending.set(id, { ...info, attempts, deleteAt: Date.now() + delay });
+        log('will retry', id, 'in', delay, 'ms (attempt', attempts + ')');
+      }
+      remaining -= due.length;
+      schedulePersist();
+      if (!drainAll) break;
     }
-    schedulePersist();
   } finally {
     ticking = false;
+    drainAll = false;
+    const waiters = drainWaiters;
+    drainWaiters = [];
+    for (const resolve of waiters) resolve();
   }
+}
+
+async function purgeNow() {
+  if (!state.settings.enabled) return statusSnapshot();
+  for (const info of state.pending.values()) info.deleteAt = 0;
+  drainAll = true;
+  schedulePersist();
+  if (ticking) {
+    await new Promise((resolve) => { drainWaiters.push(resolve); });
+  } else {
+    await processQueue(Number.POSITIVE_INFINITY);
+  }
+  return statusSnapshot();
 }
 
 let tickTimer = null;
@@ -391,42 +481,60 @@ if (IS_SERVICE_WORKER && api.alarms) {
 
 /* ---------------- messages from the content script and the popup ---------------- */
 /* Firefox supports returning a promise; Chrome needs sendResponse plus a `true` return. */
-function respond(promise, sendResponse) {
+const HANDLED_TYPES = new Set([
+  'AD_MSG_SEEN',
+  'AD_GET_STATUS',
+  'AD_SET',
+  'AD_PURGE_NOW',
+  'AD_TOKEN_FROM_PAGE',
+  'AD_HOOK_STATUS',
+]);
+
+async function handleMessage(msg) {
+  // Also await ready for the popup/content messages so settings, queue and token
+  // restored from storage are in effect before anything reads or mutates state.
+  await ready;
+  switch (msg.type) {
+    case 'AD_MSG_SEEN': {
+      const payload = msg.payload ?? {};
+      state.detection.messages += 1;
+      state.detection.lastAt = Date.now();
+      state.detection.lastOrigin = typeof payload.origin === 'string' ? payload.origin : 'unknown';
+      return { ok: true, ...enqueue(payload) };
+    }
+
+    case 'AD_GET_STATUS':
+      return statusSnapshot();
+
+    case 'AD_SET':
+      await saveSettings(msg.patch ?? {});
+      return statusSnapshot();
+
+    case 'AD_PURGE_NOW':
+      return purgeNow();
+
+    case 'AD_TOKEN_FROM_PAGE':
+      setToken(msg.token);
+      return { ok: true };
+
+    case 'AD_HOOK_STATUS':
+      state.hook = msg.ok ? 'loaded' : 'blocked';
+      return { ok: true };
+
+    default:
+      return undefined;
+  }
+}
+
+api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || typeof msg.type !== 'string' || !HANDLED_TYPES.has(msg.type)) return;
+  const promise = handleMessage(msg);
   if (IS_FIREFOX) return promise;
-  Promise.resolve(promise).then(
+  promise.then(
     (value) => sendResponse(value),
     () => sendResponse(undefined)
   );
   return true;
-}
-
-api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (!msg || typeof msg.type !== 'string') return;
-
-  switch (msg.type) {
-    case 'AD_MSG_SEEN': {
-      return respond(Promise.resolve({ ok: true, ...enqueue(msg.payload ?? {}) }), sendResponse);
-    }
-
-    case 'AD_GET_STATUS':
-      return respond(Promise.resolve(statusSnapshot()), sendResponse);
-
-    case 'AD_SET':
-      return respond(saveSettings(msg.patch ?? {}).then(() => statusSnapshot()), sendResponse);
-
-    case 'AD_PURGE_NOW': {
-      for (const info of state.pending.values()) info.deleteAt = 0;
-      return respond(processQueue(Number.POSITIVE_INFINITY).then(() => statusSnapshot()), sendResponse);
-    }
-
-    case 'AD_TOKEN_FROM_PAGE': {
-      setToken(msg.token);
-      return respond(Promise.resolve({ ok: true }), sendResponse);
-    }
-
-    default:
-      return;
-  }
 });
 
 function statusSnapshot() {
@@ -445,6 +553,8 @@ function statusSnapshot() {
       remainingMs: Math.max(0, i.deleteAt - Date.now()),
     })),
     lastResult: state.lastResult,
+    detection: { ...state.detection },
+    hook: state.hook,
   };
 }
 
@@ -452,6 +562,10 @@ const ready = (async () => {
   await loadSettings();
   await restoreQueue();
 })().catch((e) => warn('startup failed', e?.message ?? e));
+
+if (api.runtime?.onSuspend?.addListener) {
+  api.runtime.onSuspend.addListener(() => { void flushScheduledPersist(); });
+}
 
 (async () => {
   await ready;

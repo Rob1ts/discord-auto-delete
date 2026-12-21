@@ -43,18 +43,19 @@
       </select>
     </div>
     <div class="row" id="customWrap" hidden>
-      <input type="number" id="customMin" min="0.05" step="0.05" placeholder="Minutes" data-i18n-placeholder="minutes_placeholder" />
+      <input type="number" id="customMin" min="0.05" max="525600" step="0.05" placeholder="Minutes" data-i18n-placeholder="minutes_placeholder" />
       <button id="applyCustom" type="button" data-i18n="apply">Apply</button>
     </div>
+    <p class="hint error" id="customError" hidden data-i18n="custom_invalid">Enter a value between 0.05 and 525600 minutes (max 1 year).</p>
     <p class="hint" id="delayNow">Current: 5 minutes</p>
   </section>
 
   <section>
     <label class="check">
       <input type="checkbox" id="purgeOld" />
-      <span data-i18n="purge_old_label">Delete already-expired messages when Discord opens</span>
+      <span data-i18n="purge_old_label">Also delete older messages already past the timer</span>
     </label>
-    <p class="hint" data-i18n="purge_old_hint">If off, messages already past the timer are ignored when reloading.</p>
+    <p class="hint" data-i18n="purge_old_hint">When off, messages already past the timer are ignored instead of deleted.</p>
   </section>
 
   <section>
@@ -74,6 +75,7 @@
     <div><span class="k" data-i18n="st_user">User</span><span class="v" id="stUser">—</span></div>
     <div><span class="k" data-i18n="st_queue">In queue</span><span class="v" id="stQueue">—</span></div>
     <div><span class="k" data-i18n="st_last">Last</span><span class="v" id="stLast">—</span></div>
+    <div><span class="k" data-i18n="st_detect">Detection</span><span class="v" id="stDetect">—</span></div>
   </section>
 
   <div class="row">

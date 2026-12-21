@@ -14,14 +14,14 @@
 
 ---
 
-Every message you send gets deleted once it is older than the timer you set. No message ever sits
-in a channel longer than you decided, and you can turn the whole thing off with one switch in the
+Every message you send is removed shortly after it passes the timer you set, subject to Discord's
+rate limits and the limits below, and you can turn the whole thing off with one switch in the
 popup.
 
 <p align="center">
   <img src="docs/screenshot.png?v=2" width="330" alt="Popup with toggle, global timer, purge option, language selector and status panel" />
   <br />
-  <sub>The popup right after installation: enabled, 15-minute timer, no session token seen yet.</sub>
+  <sub>The popup with a 15-minute timer selected: enabled, no session token seen yet.</sub>
 </p>
 
 ## Highlights
@@ -98,13 +98,14 @@ pwsh -NoProfile -File scripts/package.ps1
 | Control | Effect |
 | --- | --- |
 | **Toggle** | Enables or disables deletion. Turning it off clears the queue immediately. |
-| **Global timer** | Age after which your messages are deleted. Changing it re-schedules queued messages. |
-| **Delete already-expired messages when Discord opens** | On load, removes your messages that are already past the timer. If off, those are ignored. |
+| **Global timer** | Age after which your messages are deleted (default: 5 minutes, maximum: 1 year). Changing it re-schedules queued messages. |
+| **Also delete older messages already past the timer** | When on, any of your messages discovered past the timer (on page load, while scrolling, or sent from another device) is queued for deletion. When off, those messages are ignored instead of deleted. |
 | **Language** | *Automatic (browser)*, *English* or *Español*. The choice is persisted and applies to every popup you open. |
-| **Delete queued now** | Forces the pending deletions to run immediately. |
+| **Delete queued now** | Forces all pending deletions to run immediately, even if a regular tick is in progress. |
 
 The status panel shows the enabled state, whether the session token has been captured, which account
-it belongs to, how many messages are queued and how long until the next one goes.
+it belongs to, how many messages are queued, how long until the next one goes, and which detection
+path last reported a message (React fiber or the in-page hook, or a warning if the hook is blocked).
 
 ## Data & privacy
 
@@ -134,8 +135,10 @@ and the UI language. The extension has no analytics, no remote code and only ask
   `data_collection_permissions`, required by AMO validation, does not exist below those versions.
 - Chrome **127** or newer (or any Chromium-based browser with Manifest V3 support) for the Chrome build.
 - A logged-in Discord tab must be open: detection runs while that tab is alive. The queue lives in
-  memory, and the countdown keeps running in the background, so messages already queued are still
-  deleted after the tab closes; only new messages stop being detected until you reload Discord.
+  memory (in Chrome's in-memory `storage.session`, so it survives service-worker restarts), and the
+  countdown keeps running in the background, so messages already queued are still deleted after the
+  tab closes; only new messages stop being detected until you reload Discord. Closing the browser
+  clears the queue. Switching Discord accounts clears any messages queued under the previous account.
 
 ## Limitations worth knowing
 

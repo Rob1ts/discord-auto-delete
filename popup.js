@@ -8,15 +8,19 @@
  * License, or (at your option) any later version. See LICENSE for the full text.
  */
 
-/* Discord Auto-Eliminar · popup (idioma: es/en con detección automática) */
+/* Discord Auto-Delete · popup (language: auto/es/en, browser-detected) */
 
 const api = globalThis.browser ?? globalThis.chrome;
+
+const MIN_CUSTOM_MIN = 0.05;
+const MAX_CUSTOM_MIN = 525600; // 1 year
 
 const els = {
   toggle: document.getElementById('toggle'),
   delay: document.getElementById('delay'),
   customWrap: document.getElementById('customWrap'),
   customMin: document.getElementById('customMin'),
+  customError: document.getElementById('customError'),
   applyCustom: document.getElementById('applyCustom'),
   delayNow: document.getElementById('delayNow'),
   lang: document.getElementById('lang'),
@@ -26,6 +30,7 @@ const els = {
   stUser: document.getElementById('stUser'),
   stQueue: document.getElementById('stQueue'),
   stLast: document.getElementById('stLast'),
+  stDetect: document.getElementById('stDetect'),
   purgeNow: document.getElementById('purgeNow'),
 };
 
@@ -34,6 +39,7 @@ const PRESETS = [30000, 60000, 120000, 300000, 600000, 900000, 1200000, 1800000,
 let lang = AD_I18N.FALLBACK;
 let status = null;
 let timer = null;
+let refreshing = false;
 
 const t = (key, params) => AD_I18N.t(key, lang, params);
 
@@ -61,6 +67,10 @@ function fmt(ms) {
   return m % 60 ? `${h} ${t('unit_h')} ${m % 60} ${t('unit_min')}` : `${h} ${t('unit_h')}`;
 }
 
+function setCustomError(show) {
+  els.customError.hidden = !show;
+}
+
 function applyLang(next) {
   lang = AD_I18N.resolveLang(next ?? lang);
   document.documentElement.lang = lang;
@@ -82,7 +92,11 @@ function render(st) {
   const preset = PRESETS.includes(st.delayMs) ? String(st.delayMs) : 'custom';
   els.delay.value = preset;
   els.customWrap.hidden = preset !== 'custom';
-  if (preset === 'custom') els.customMin.value = String(+(st.delayMs / 60000).toFixed(2));
+  if (preset === 'custom') {
+    els.customMin.value = String(+(st.delayMs / 60000).toFixed(2));
+  } else {
+    setCustomError(false);
+  }
 
   els.delayNow.textContent = t('now', { value: fmt(st.delayMs) });
   els.stEnabled.textContent = st.enabled ? t('state_on') : t('state_off');
@@ -101,6 +115,18 @@ function render(st) {
   const last = st.lastResult;
   els.stLast.textContent = last ? (last.ok ? t('last_deleted', { id: last.id }) : t('last_error', { id: last.id, reason: last.reason })) : t('last_none');
   els.stLast.className = 'v ' + (last ? (last.ok ? 'ok' : 'bad') : '');
+
+  const det = st.detection;
+  if (det?.messages) {
+    els.stDetect.textContent = t('detect_ok', { origin: det.lastOrigin ?? '?', n: det.messages });
+    els.stDetect.className = 'v ok';
+  } else if (st.hook === 'blocked') {
+    els.stDetect.textContent = t('detect_hook_blocked');
+    els.stDetect.className = 'v bad';
+  } else {
+    els.stDetect.textContent = t('detect_none');
+    els.stDetect.className = 'v';
+  }
 }
 
 async function refresh() {
@@ -113,15 +139,24 @@ els.toggle.addEventListener('change', () => apply('AD_SET', { enabled: els.toggl
 els.delay.addEventListener('change', () => {
   if (els.delay.value === 'custom') {
     els.customWrap.hidden = false;
+    setCustomError(false);
     return;
   }
+  setCustomError(false);
   return apply('AD_SET', { delayMs: Number(els.delay.value) });
 });
 
+els.customMin.addEventListener('input', () => setCustomError(false));
+
 els.applyCustom.addEventListener('click', () => {
-  const min = Number(els.customMin.value);
-  if (!Number.isFinite(min) || min <= 0) return;
-  return apply('AD_SET', { delayMs: Math.max(1000, Math.round(min * 60000)) });
+  const raw = String(els.customMin.value ?? '').trim();
+  const min = Number(raw);
+  if (raw === '' || !Number.isFinite(min) || min < MIN_CUSTOM_MIN || min > MAX_CUSTOM_MIN) {
+    setCustomError(true);
+    return;
+  }
+  setCustomError(false);
+  return apply('AD_SET', { delayMs: Math.round(min * 60000) });
 });
 
 els.purgeOld.addEventListener('change', () => apply('AD_SET', { purgeOld: els.purgeOld.checked }));
@@ -142,8 +177,16 @@ els.purgeNow.addEventListener('click', () => apply('AD_PURGE_NOW'));
   } else {
     applyLang('auto');
   }
-  timer = setInterval(() => {
-    if (status?.queue?.length) refresh();
+  // Always poll while the popup is open: the queue may be empty when it opens and
+  // still receive new messages, a token or an identity a moment later.
+  timer = setInterval(async () => {
+    if (refreshing) return;
+    refreshing = true;
+    try {
+      await refresh();
+    } finally {
+      refreshing = false;
+    }
   }, 1000);
 })();
 

@@ -4,6 +4,46 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 1.3.0
+
+### Fixed
+- Background message handlers now wait for restored settings, queue and token before acting, so a
+  message arriving right after startup or a Chrome service-worker wake cannot be queued with
+  default settings or while the extension is disabled.
+- Token and identity handling is race-safe: a stale `/users/@me` or delete response can no longer
+  clear or replace a newer token, and switching Discord accounts clears the previous account queue.
+- The periodic DOM scan now rotates through the whole page and only counts fresh inspections
+  toward its limit, so elements after the first few thousand are no longer skipped forever.
+  Candidate message rows are checked first, missed elements are rechecked, and messages waiting
+  for an unresolved identity are retried on a short timer.
+- "Delete queued now" now drains the whole queue even when a regular tick is already running.
+- The popup polls status even while the queue is empty, so new queue items, token capture and
+  detection changes appear live.
+- The custom timer is validated in the popup (0.05 to 525600 minutes) with visible feedback, and
+  the background enforces the same maximum.
+- The hidden custom-timer controls are now actually hidden (`[hidden]` was being overridden by
+  the flex row style).
+- Page-hook token capture resolves relative URLs, token messages are deduplicated, and the
+  injected script tag is removed on error as well as success.
+- `purgeOld` is accurately labelled: it controls whether older messages discovered past the timer
+  are deleted or ignored, and ignored messages are no longer permanently remembered.
+- Queue persistence is serialized and coalesced, with a best-effort flush on suspend.
+- The Chrome manifest now declares `minimum_chrome_version` 127.
+
+### Added
+- A **Detection** row in the popup status panel showing the last detection path and count, or a
+  warning when the page hook is blocked.
+- Regression tests for the startup race, stale-token race, account switching, purge-now during a
+  tick, scan rotation, popup polling, custom timer validation, relative page-hook URLs and Chrome's
+  minimum version.
+
+### Changed
+- Removed the message-type whitelist from fiber detection; the author check in the background is
+  what restricts deletion to your own messages, so newer Discord message types keep working.
+- README now qualifies the deletion timing promise, describes the actual default 5-minute timer,
+  and documents account-switch/browser-restart queue behaviour.
+- Spanish popup title now matches the product name.
+
 ## 1.2.0
 
 ### Added

@@ -55,6 +55,7 @@ check('chrome: permiso alarms', chromeManifest.permissions?.includes('alarms'), 
 check('chrome: host_permissions de Discord', ['https://discord.com/*', 'https://discordapp.com/*'].every((h) => chromeManifest.host_permissions?.includes(h)), chromeManifest.host_permissions);
 check('chrome: action con popup', Boolean(chromeManifest.action?.default_popup), chromeManifest.action);
 check('chrome: default_locale en', chromeManifest.default_locale === 'en', chromeManifest.default_locale);
+check('chrome: minimum_chrome_version 127', chromeManifest.minimum_chrome_version === '127', chromeManifest.minimum_chrome_version);
 check('chrome: misma versión que Firefox', chromeManifest.version === manifest.version, `${chromeManifest.version}/${manifest.version}`);
 check('chrome: hook accesible desde Discord', chromeManifest.web_accessible_resources?.some((w) => w.resources?.includes('page-hook.js') && w.matches?.includes('https://discord.com/*')), chromeManifest.web_accessible_resources);
 for (const [size, file] of Object.entries(chromeManifest.icons ?? {})) {
@@ -199,6 +200,8 @@ webRequestCb({ url: 'https://discord.com/api/v10/x', requestHeaders: [{ name: 'A
 await wait(150);
 check('bg: purgeOld false ignora vencidos', (await onMessage({ type: 'AD_MSG_SEEN', payload: { id: '2001', channelId: '777', authorId: '4242', timestamp: Date.now() - 10 * 60000 } })).added === false, 'expired');
 check('bg: purgeOld false encola recientes', (await onMessage({ type: 'AD_MSG_SEEN', payload: { id: '2002', channelId: '777', authorId: '4242', timestamp: Date.now() } })).added === true, 'fresh');
+await onMessage({ type: 'AD_SET', patch: { purgeOld: true } });
+check('bg: purgeOld activado luego acepta el vencido', (await onMessage({ type: 'AD_MSG_SEEN', payload: { id: '2001', channelId: '777', authorId: '4242', timestamp: Date.now() - 10 * 60000 } })).added === true, 'ignored not remembered');
 
 /* ---------- contenido: detección por fiber ---------- */
 class FakeElement {
@@ -264,6 +267,12 @@ const tokens = hook.posted.filter((p) => p.kind === 'token').map((p) => p.token)
 check('hook: captura el token de Discord', tokens.includes('TOKEN1'), tokens);
 check('hook: ignora tokens de otros hosts', !tokens.includes('OTHER'), tokens);
 check('hook: marca los mensajes con el nonce', hook.posted.every((p) => p.__adHook === 'n123'), hook.posted);
+const hookRel = loadPageHook();
+await hookRel.sandbox.window.fetch('/api/v10/channels/1/messages', { method: 'GET', headers: new hookRel.sandbox.Headers({ authorization: 'TOKEN_REL' }) });
+await hookRel.sandbox.window.fetch('https://discord.com/api/v10/users/@me', { method: 'GET', headers: new hookRel.sandbox.Headers({ authorization: 'TOKEN_REL' }) });
+const relTokens = hookRel.posted.filter((p) => p.kind === 'token').map((p) => p.token);
+check('hook: resuelve URL relativa', relTokens.includes('TOKEN_REL'), relTokens);
+check('hook: no repite el mismo token', relTokens.filter((t) => t === 'TOKEN_REL').length === 1, relTokens);
 
 /* ---------- i18n ---------- */
 function loadI18n(uiLang) {
@@ -280,6 +289,7 @@ check('i18n: forzar es/en gana', en.resolveLang('es') === 'es' && es.resolveLang
 check('i18n: sustitución en inglés', en.t('queue_count', 'en', { n: 3, time: '5 min' }) === '3 messages · next in 5 min', en.t('queue_count', 'en', { n: 3, time: '5 min' }));
 check('i18n: sustitución en español', es.t('queue_count', 'es', { n: 3, time: '5 min' }) === '3 mensajes · próximo en 5 min', es.t('queue_count', 'es', { n: 3, time: '5 min' }));
 check('i18n: clave ausente → fallback', en.t('missing_key', 'es') === 'missing_key', 'fallback');
+check('i18n: mismas claves en inglés y español', JSON.stringify(Object.keys(en.DICT.en).sort()) === JSON.stringify(Object.keys(es.DICT.es).sort()), 'keys');
 
 const h1 = { dataset: { i18n: 'heading' }, textContent: '' };
 const ph = { dataset: { i18nPlaceholder: 'minutes_placeholder' }, placeholder: '' };
@@ -309,7 +319,7 @@ async function loadPopup({ reply = { enabled: true, delayMs: 300000, purgeOld: t
     console, Number, Math, String,
     document: { getElementById: makeEl, documentElement: {}, title: '' },
     window: { addEventListener(ev, fn) { listeners[`window:${ev}`] = fn; } },
-    setInterval: () => 1, clearInterval: () => {},
+    setInterval: (fn) => { listeners.interval = fn; return 1; }, clearInterval: () => {},
     AD_I18N: { FALLBACK: 'en', t: (k) => k, resolveLang: (l) => (l === 'auto' ? 'en' : l), apply: () => {} },
     browser: {
       runtime: {
@@ -333,6 +343,241 @@ check('popup: el interruptor envía AD_SET', pop.sent.some((m) => m.type === 'AD
 const popDown = await loadPopup({ reject: true });
 check('popup: el background caído no rompe el popup', typeof popDown.listeners['toggle:change'] === 'function', 'survived');
 await popDown.listeners['toggle:change']();
+
+const liveReply = { enabled: true, delayMs: 300000, purgeOld: true, lang: 'en', queue: [], lastResult: null, tokenCaptured: false, detection: { messages: 0 } };
+const popLive = await loadPopup({ reply: liveReply });
+liveReply.tokenCaptured = true;
+liveReply.username = 'me';
+liveReply.queue = [{ remainingMs: 4000 }];
+liveReply.detection = { messages: 3, lastOrigin: 'fiber', lastAt: Date.now() };
+await popLive.listeners.interval();
+check('popup: encuesta aunque la cola empezara vacía', popLive.els.stToken.textContent === 'session_ok' && popLive.els.stQueue.textContent === 'queue_count' && popLive.els.stDetect.textContent === 'detect_ok', [popLive.els.stToken.textContent, popLive.els.stQueue.textContent, popLive.els.stDetect.textContent]);
+
+const popCustom = await loadPopup();
+popCustom.els.customMin.value = '0';
+await popCustom.listeners['applyCustom:click']();
+check('popup: temporizador personalizado inválido avisa y no envía', popCustom.els.customError.hidden === false && !popCustom.sent.some((m) => m.type === 'AD_SET'), popCustom.sent.map((m) => m.type));
+popCustom.els.customMin.value = '2';
+await popCustom.listeners['applyCustom:click']();
+check('popup: temporizador personalizado válido se envía', popCustom.els.customError.hidden === true && popCustom.sent.some((m) => m.type === 'AD_SET' && m.patch?.delayMs === 120000), popCustom.sent.filter((m) => m.type === 'AD_SET'));
+
+/* ---------- background races and hardening ---------- */
+function makeBackgroundSandbox({ fetch, local = {}, session = {}, delayLocalGet = 0 } = {}) {
+  const areas = { local: { ...local }, session: { ...session } };
+  const intervals = [];
+  let messageListener = null;
+  const makeArea = (name) => ({
+    get(keys, cb) {
+      const run = () => {
+        const list = Array.isArray(keys) ? keys : [keys];
+        const out = {};
+        for (const k of list) if (k in areas[name]) out[k] = areas[name][k];
+        cb(out);
+      };
+      if (name === 'local' && delayLocalGet) setTimeout(run, delayLocalGet);
+      else run();
+    },
+    set(obj, cb) { Object.assign(areas[name], obj); if (cb) cb(); },
+    onChanged: { addListener() {} },
+  });
+  const sandbox = {
+    console, fetch,
+    setInterval: (fn) => { intervals.push(fn); return intervals.length; },
+    clearInterval: () => {},
+    setTimeout, clearTimeout, Date, Math, Number, JSON, Promise, Array, Object, String,
+    chrome: {
+      storage: { local: makeArea('local'), session: makeArea('session') },
+      webRequest: { onSendHeaders: { addListener() {} } },
+      runtime: {
+        onMessage: { addListener: (cb) => { messageListener = cb; } },
+        sendMessage: async () => ({}),
+        lastError: undefined,
+      },
+    },
+  };
+  vm.runInNewContext(read('background.js'), sandbox, { filename: 'background.js' });
+  const ask = (msg) => new Promise((resolve) => {
+    const used = messageListener(msg, {}, resolve);
+    if (used !== true) resolve(undefined);
+  });
+  return { areas, intervals, ask };
+}
+
+{
+  const bg = makeBackgroundSandbox({
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+    local: { enabled: false, delayMs: 60000, lang: 'es' },
+    delayLocalGet: 30,
+  });
+  const st = await bg.ask({ type: 'AD_GET_STATUS' });
+  check('bg: los mensajes esperan a ready (settings restaurados)', st?.enabled === false && st?.delayMs === 60000 && st?.lang === 'es', { enabled: st?.enabled, delayMs: st?.delayMs, lang: st?.lang });
+}
+
+{
+  const pendingOld = [];
+  const bg = makeBackgroundSandbox({
+    local: { enabled: true, delayMs: 60000 },
+    fetch: async (url, init) => {
+      if (String(url).includes('/users/@me')) {
+        const auth = init?.headers?.Authorization;
+        if (auth === 'OLD_TOKEN') return new Promise((resolve) => { pendingOld.push(resolve); });
+        if (auth === 'NEW_TOKEN') return { ok: true, status: 200, json: async () => ({ id: '2', username: 'new' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+  });
+  await wait(20);
+  await bg.ask({ type: 'AD_TOKEN_FROM_PAGE', token: 'OLD_TOKEN' });
+  await wait(10);
+  await bg.ask({ type: 'AD_TOKEN_FROM_PAGE', token: 'NEW_TOKEN' });
+  await wait(20);
+  for (const resolve of pendingOld) resolve({ ok: false, status: 401, json: async () => ({}) });
+  await wait(20);
+  const st = await bg.ask({ type: 'AD_GET_STATUS' });
+  check('bg: un 401 tardío no borra el token nuevo', st?.tokenCaptured === true && st?.me === '2', { tokenCaptured: st?.tokenCaptured, me: st?.me });
+}
+
+{
+  const bg = makeBackgroundSandbox({
+    local: { enabled: true, delayMs: 600000 },
+    fetch: async (url, init) => {
+      const auth = init?.headers?.Authorization;
+      if (String(url).includes('/users/@me')) {
+        return { ok: true, status: 200, json: async () => ({ id: auth === 'A' ? '1' : '2', username: auth === 'A' ? 'one' : 'two' }) };
+      }
+      return { ok: true, status: 200 };
+    },
+  });
+  await wait(20);
+  await bg.ask({ type: 'AD_TOKEN_FROM_PAGE', token: 'A' });
+  await wait(20);
+  const added = await bg.ask({ type: 'AD_MSG_SEEN', payload: { id: '9001', channelId: '55', authorId: '1', timestamp: Date.now(), origin: 'fiber' } });
+  let st = await bg.ask({ type: 'AD_GET_STATUS' });
+  check('bg: cola con la cuenta A', added?.added === true && st?.queue?.length === 1, st?.queue?.length);
+  await bg.ask({ type: 'AD_TOKEN_FROM_PAGE', token: 'B' });
+  await wait(30);
+  st = await bg.ask({ type: 'AD_GET_STATUS' });
+  check('bg: cambiar de cuenta limpia la cola anterior', st?.me === '2' && st?.username === 'two' && st?.queue?.length === 0, { me: st?.me, username: st?.username, queue: st?.queue?.length });
+}
+
+{
+  let holdFirst = true;
+  let releaseFirst = null;
+  const deleteCalls = [];
+  const bg = makeBackgroundSandbox({
+    local: { enabled: true, delayMs: 1000 },
+    fetch: async (url, init) => {
+      const method = String(init?.method ?? 'GET').toUpperCase();
+      if (String(url).includes('/users/@me')) return { ok: true, status: 200, json: async () => ({ id: '4242', username: 'tester' }) };
+      if (method === 'DELETE') {
+        deleteCalls.push(String(url));
+        if (holdFirst) {
+          holdFirst = false;
+          return new Promise((resolve) => { releaseFirst = resolve; });
+        }
+        return { ok: true, status: 200 };
+      }
+      return { ok: true, status: 200 };
+    },
+  });
+  await wait(20);
+  await bg.ask({ type: 'AD_TOKEN_FROM_PAGE', token: 'TOKEN' });
+  await wait(20);
+  for (let i = 0; i < 5; i++) {
+    await bg.ask({ type: 'AD_MSG_SEEN', payload: { id: String(9100 + i), channelId: '55', authorId: '4242', timestamp: Date.now() - 5000, origin: 'fiber' } });
+  }
+  const tick = bg.intervals.find((fn) => fn.name === 'processQueue');
+  check('bg: tick de background disponible', typeof tick === 'function', typeof tick);
+  const tickPromise = tick();
+  await wait(20);
+  check('bg: primer DELETE en curso', typeof releaseFirst === 'function' && deleteCalls.length === 1, { release: typeof releaseFirst, calls: deleteCalls.length });
+  const purgePromise = bg.ask({ type: 'AD_PURGE_NOW' });
+  await wait(20);
+  releaseFirst({ ok: true, status: 200 });
+  const st = await purgePromise;
+  await tickPromise;
+  check('bg: purge-now durante un tick vacía toda la cola', st?.queue?.length === 0 && deleteCalls.length === 5, { queue: st?.queue?.length, deletes: deleteCalls.length });
+}
+
+/* ---------- content scanning and retries ---------- */
+function makeContentSandbox({ all, matches = [], send }) {
+  const intervals = [];
+  const sent = [];
+  const body = {
+    querySelectorAll(sel) { return sel === '*' ? all : matches; },
+    appendChild() {},
+  };
+  const sandbox = {
+    console,
+    setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; },
+    clearInterval: () => {},
+    Date, Math, Number, JSON, Promise, Array, Object, String,
+    crypto: { getRandomValues: (a) => { for (let i = 0; i < a.length; i++) a[i] = i; return a; } },
+    Element: FakeElement,
+    window: { addEventListener() {}, location: { origin: 'https://discord.com' } },
+    document: {
+      body,
+      documentElement: body,
+      createElement: () => ({ dataset: {}, addEventListener() {}, remove() {} }),
+    },
+    MutationObserver: class { constructor(cb) { this.cb = cb; } observe() {} disconnect() {} },
+    browser: {
+      storage: { local: { get: async () => ({ enabled: true }), onChanged: { addListener() {} } } },
+      runtime: {
+        getURL: (p) => `moz-extension://x/${p}`,
+        sendMessage: async (m) => {
+          sent.push(m);
+          return send ? send(m) : { ok: true, added: true };
+        },
+      },
+    },
+  };
+  vm.runInNewContext(read('content.js'), sandbox, { filename: 'content.js' });
+  return { intervals, sent };
+}
+
+{
+  const row = new FakeElement('div');
+  row.__reactFiber$scan = {
+    memoizedProps: { message: { id: '7001', channel_id: '777', author: { id: '4242' }, type: 0, timestamp: new Date(Date.now() - 1000) } },
+    return: null,
+  };
+  const all = [];
+  for (let i = 0; i < 3000; i++) all.push(new FakeElement('div'));
+  all.push(row);
+  const env = makeContentSandbox({ all, matches: [] });
+  await wait(80);
+  let ids = env.sent.filter((m) => m.type === 'AD_MSG_SEEN').map((m) => m.payload.id);
+  check('cs: la primera pasada no llega al final del DOM', !ids.includes('7001'), ids);
+  const scanInterval = env.intervals.find((i) => i.ms === 4000);
+  scanInterval.fn();
+  await wait(20);
+  ids = env.sent.filter((m) => m.type === 'AD_MSG_SEEN').map((m) => m.payload.id);
+  check('cs: la pasada rotatoria alcanza elementos tras los primeros 3000', ids.includes('7001'), ids);
+}
+
+{
+  const row = new FakeElement('div');
+  row.__reactFiber$retry = {
+    memoizedProps: { message: { id: '7002', channel_id: '777', author: { id: '4242' }, type: 23, timestamp: new Date(Date.now() - 1000) } },
+    return: null,
+  };
+  let attempts = 0;
+  const env = makeContentSandbox({
+    all: [row],
+    matches: [],
+    send: () => {
+      attempts++;
+      return attempts === 1 ? { ok: true, added: false, retry: true } : { ok: true, added: true };
+    },
+  });
+  await wait(80);
+  const retryInterval = env.intervals.find((i) => i.ms === 1000);
+  retryInterval.fn();
+  await wait(20);
+  const seenMessages = env.sent.filter((m) => m.type === 'AD_MSG_SEEN' && m.payload.id === '7002');
+  check('cs: reintenta un mensaje cuando falta identidad', seenMessages.length === 2 && attempts === 2, { sent: seenMessages.length, attempts });
+}
 
 /* ---------- license ---------- */
 const licenseText = read('LICENSE');
