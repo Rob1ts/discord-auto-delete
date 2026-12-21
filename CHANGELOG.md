@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 1.3.1
+
+### Fixed
+- The popup no longer resets or overwrites an unsaved custom timer while status polling runs, and
+  the blocked page-hook warning stays visible even after detections.
+- Messages ignored because `purgeOld` was off are no longer permanently remembered by the content
+  script, so enabling `purgeOld` later still acts on them in the open tab.
+- Changing Discord accounts during an active deletion tick no longer re-queues the previous
+  account's messages or uses the new token for them; clearing the queue also cancels a stale
+  in-flight batch.
+- Retried detections no longer inflate the popup detection count, and repeated unresolved-identity
+  retries back off exponentially.
+- CI now cancels superseded runs and has a job timeout.
+
 ## 1.3.0
 
 ### Fixed
