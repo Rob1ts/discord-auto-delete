@@ -104,6 +104,7 @@ function storageSet(area, value) {
  * service-worker restart but never touch the disk. */
 let persistTimer = null;
 let persistChain = Promise.resolve();
+let queueEpoch = 0; // bumped when the queue is cleared or the Discord account changes
 
 function schedulePersist() {
   if (persistTimer) return;
@@ -197,6 +198,7 @@ function sanitizePatch(patch) {
 }
 
 function clearQueue() {
+  queueEpoch += 1;
   state.pending.clear();
   state.seen.clear();
   schedulePersist();
@@ -267,6 +269,7 @@ function identifySelf(force = false) {
         if (state.accountId && state.accountId !== nextId) {
           // Messages queued under the previous account are not ours anymore.
           if (state.pending.size || state.seen.size) warn('account changed; clearing pending queue');
+          queueEpoch += 1;
           state.pending.clear();
           state.seen.clear();
           state.lastResult = null;
@@ -315,7 +318,7 @@ function rememberSeen(id) {
 }
 
 function enqueue({ id, channelId, timestamp, authorId }) {
-  if (!state.settings.enabled) return { added: false };
+  if (!state.settings.enabled) return { added: false, ignored: true };
   if (!id || !channelId) return { added: false };
 
   const key = String(id);
@@ -329,7 +332,7 @@ function enqueue({ id, channelId, timestamp, authorId }) {
   const deleteAt = computeDeleteAt(ts);
   if (!state.settings.purgeOld && deleteAt <= Date.now()) {
     // Ignored for now; not remembered so enabling purgeOld later can still act on it.
-    return { added: false };
+    return { added: false, ignored: true };
   }
 
   rememberSeen(key);
@@ -338,8 +341,7 @@ function enqueue({ id, channelId, timestamp, authorId }) {
   return { added: true };
 }
 
-async function deleteMessage(channelId, id) {
-  const token = state.token;
+async function deleteMessage(channelId, id, token = state.token) {
   if (!token) {
     state.lastResult = { id, ok: false, reason: 'no session token (open Discord and reload)' };
     warn('no token, cannot delete', id);
@@ -418,12 +420,25 @@ async function processQueue(budget = DELETE_PER_TICK) {
       }
       if (!due.length) break;
 
+      const epoch = queueEpoch;
+      const token = state.token;
       // take them out first so a failure can be re-inserted without being retried twice in this pass
       for (const [id] of due) state.pending.delete(id);
 
-      for (const [id, info] of due) {
-        const res = await deleteMessage(info.channelId, id);
+      for (let i = 0; i < due.length; i++) {
+        if (queueEpoch !== epoch) break; // queue cleared or account switched: drop the rest
+        if (state.token !== token) {
+          // Token refreshed mid-batch: put untouched entries back for the next tick.
+          for (let j = i; j < due.length; j++) {
+            const [id, info] = due[j];
+            if (!state.pending.has(id)) state.pending.set(id, info);
+          }
+          break;
+        }
+        const [id, info] = due[i];
+        const res = await deleteMessage(info.channelId, id, token);
         if (res.ok || state.pending.has(id)) continue;
+        if (queueEpoch !== epoch) continue; // account switched/queue cleared while deleting
 
         const attempts = (info.attempts ?? 0) + 1;
         if (attempts > MAX_ATTEMPTS) {
@@ -497,9 +512,11 @@ async function handleMessage(msg) {
   switch (msg.type) {
     case 'AD_MSG_SEEN': {
       const payload = msg.payload ?? {};
-      state.detection.messages += 1;
-      state.detection.lastAt = Date.now();
-      state.detection.lastOrigin = typeof payload.origin === 'string' ? payload.origin : 'unknown';
+      if (!msg.retry) {
+        state.detection.messages += 1;
+        state.detection.lastAt = Date.now();
+        state.detection.lastOrigin = typeof payload.origin === 'string' ? payload.origin : 'unknown';
+      }
       return { ok: true, ...enqueue(payload) };
     }
 

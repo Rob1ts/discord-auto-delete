@@ -79,23 +79,25 @@ function applyLang(next) {
   els.lang.value = status?.lang ?? 'auto';
 }
 
-function render(st) {
+function render(st, { syncForm = true } = {}) {
   if (!st) return;
   status = st;
 
   const resolved = AD_I18N.resolveLang(st.lang ?? 'auto');
   if (resolved !== lang) applyLang(st.lang ?? 'auto');
 
-  els.toggle.checked = st.enabled;
-  els.purgeOld.checked = st.purgeOld;
+  if (syncForm) {
+    els.toggle.checked = st.enabled;
+    els.purgeOld.checked = st.purgeOld;
 
-  const preset = PRESETS.includes(st.delayMs) ? String(st.delayMs) : 'custom';
-  els.delay.value = preset;
-  els.customWrap.hidden = preset !== 'custom';
-  if (preset === 'custom') {
-    els.customMin.value = String(+(st.delayMs / 60000).toFixed(2));
-  } else {
-    setCustomError(false);
+    const preset = PRESETS.includes(st.delayMs) ? String(st.delayMs) : 'custom';
+    els.delay.value = preset;
+    els.customWrap.hidden = preset !== 'custom';
+    if (preset === 'custom') {
+      els.customMin.value = String(+(st.delayMs / 60000).toFixed(2));
+    } else {
+      setCustomError(false);
+    }
   }
 
   els.delayNow.textContent = t('now', { value: fmt(st.delayMs) });
@@ -117,12 +119,12 @@ function render(st) {
   els.stLast.className = 'v ' + (last ? (last.ok ? 'ok' : 'bad') : '');
 
   const det = st.detection;
-  if (det?.messages) {
-    els.stDetect.textContent = t('detect_ok', { origin: det.lastOrigin ?? '?', n: det.messages });
-    els.stDetect.className = 'v ok';
-  } else if (st.hook === 'blocked') {
+  if (st.hook === 'blocked') {
     els.stDetect.textContent = t('detect_hook_blocked');
     els.stDetect.className = 'v bad';
+  } else if (det?.messages) {
+    els.stDetect.textContent = t('detect_ok', { origin: det.lastOrigin ?? '?', n: det.messages });
+    els.stDetect.className = 'v ok';
   } else {
     els.stDetect.textContent = t('detect_none');
     els.stDetect.className = 'v';
@@ -131,7 +133,9 @@ function render(st) {
 
 async function refresh() {
   const st = await send('AD_GET_STATUS');
-  render(st);
+  // Polling must not overwrite controls the user is still editing (especially the
+  // custom timer, which only applies when its button is pressed).
+  render(st, { syncForm: false });
 }
 
 els.toggle.addEventListener('change', () => apply('AD_SET', { enabled: els.toggle.checked }));

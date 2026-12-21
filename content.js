@@ -22,13 +22,14 @@ const SCAN_LIMIT = 3000;
 const SCAN_INTERVAL_MS = 4000;
 const RETRY_INTERVAL_MS = 1000;
 const RETRY_LIMIT = 120;
+const RETRY_MAX_BACKOFF_MS = 30000;
 const CHECK_TTL_MS = 30000;
 const SEEN_LIMIT = 20000;
 
 const seen = new Set();
-const retries = new Map(); // id -> { msg, attempts }
+const retries = new Map(); // id -> { msg, attempts, nextAt }
 const inFlight = new Set();
-const checked = new WeakMap(); // element -> last fiber inspection timestamp
+let checked = new WeakMap(); // element -> last fiber inspection timestamp
 let scanIndex = 0;
 let enabled = true;
 
@@ -55,6 +56,12 @@ async function refreshSettings() {
 
 api.storage.local.onChanged?.addListener((changes) => {
   if ('enabled' in changes) setEnabled(changes.enabled.newValue !== false);
+  if ('purgeOld' in changes) {
+    // Previously ignored expired messages are not in `seen`; force a fresh pass so
+    // enabling purgeOld can act on them without reloading Discord.
+    checked = new WeakMap();
+    if (enabled) scanAll();
+  }
 });
 
 /* ---------------- reading the message from the React fiber ---------------- */
@@ -138,7 +145,10 @@ function transmit(msg, retrying) {
     if (!enabled) { retries.delete(msg.id); return; }
     const attempts = (retries.get(msg.id)?.attempts ?? 0) + 1;
     if (attempts <= RETRY_LIMIT) {
-      retries.set(msg.id, { msg, attempts });
+      // The first retry is eligible on the next 1 s tick; later failures back off so a
+      // page full of unresolved messages cannot flood the background forever.
+      const backoff = attempts <= 1 ? 0 : Math.min(RETRY_INTERVAL_MS * 2 ** (attempts - 2), RETRY_MAX_BACKOFF_MS);
+      retries.set(msg.id, { msg, attempts, nextAt: Date.now() + backoff });
     } else {
       retries.delete(msg.id);
       rememberSeen(msg.id);
@@ -147,7 +157,7 @@ function transmit(msg, retrying) {
 
   let request;
   try {
-    request = api.runtime.sendMessage({ type: 'AD_MSG_SEEN', payload: msg });
+    request = api.runtime.sendMessage({ type: 'AD_MSG_SEEN', payload: msg, retry: Boolean(retrying) });
   } catch {
     request = Promise.reject(new Error('runtime unavailable'));
   }
@@ -158,6 +168,13 @@ function transmit(msg, retrying) {
       if (!enabled) { retries.delete(msg.id); return; }
       if (res?.retry) {
         scheduleRetry();
+        return;
+      }
+      if (res?.ignored) {
+        // The background intentionally ignored this message (disabled or purgeOld off).
+        // Forget it locally so re-enabling settings can still re-detect it.
+        seen.delete(msg.id);
+        retries.delete(msg.id);
         return;
       }
       if (res && res.ok !== false) {
@@ -180,8 +197,10 @@ function sendToBackground(msg) {
 
 function retryPending() {
   if (!enabled || !retries.size) return;
+  const now = Date.now();
   for (const [id, entry] of [...retries]) {
     if (inFlight.has(id)) continue;
+    if (entry.nextAt && now < entry.nextAt) continue;
     transmit(entry.msg, true);
   }
 }

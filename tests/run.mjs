@@ -198,7 +198,8 @@ runBackground();
 await wait(150);
 webRequestCb({ url: 'https://discord.com/api/v10/x', requestHeaders: [{ name: 'Authorization', value: 'TOKENABCDEF' }] });
 await wait(150);
-check('bg: purgeOld false ignora vencidos', (await onMessage({ type: 'AD_MSG_SEEN', payload: { id: '2001', channelId: '777', authorId: '4242', timestamp: Date.now() - 10 * 60000 } })).added === false, 'expired');
+const expired = await onMessage({ type: 'AD_MSG_SEEN', payload: { id: '2001', channelId: '777', authorId: '4242', timestamp: Date.now() - 10 * 60000 } });
+check('bg: purgeOld false ignora vencidos', expired.added === false && expired.ignored === true, expired);
 check('bg: purgeOld false encola recientes', (await onMessage({ type: 'AD_MSG_SEEN', payload: { id: '2002', channelId: '777', authorId: '4242', timestamp: Date.now() } })).added === true, 'fresh');
 await onMessage({ type: 'AD_SET', patch: { purgeOld: true } });
 check('bg: purgeOld activado luego acepta el vencido', (await onMessage({ type: 'AD_MSG_SEEN', payload: { id: '2001', channelId: '777', authorId: '4242', timestamp: Date.now() - 10 * 60000 } })).added === true, 'ignored not remembered');
@@ -361,6 +362,22 @@ popCustom.els.customMin.value = '2';
 await popCustom.listeners['applyCustom:click']();
 check('popup: temporizador personalizado válido se envía', popCustom.els.customError.hidden === true && popCustom.sent.some((m) => m.type === 'AD_SET' && m.patch?.delayMs === 120000), popCustom.sent.filter((m) => m.type === 'AD_SET'));
 
+const popPollForm = await loadPopup();
+popPollForm.els.delay.value = 'custom';
+popPollForm.listeners['delay:change']();
+popPollForm.els.customMin.value = '2.5';
+await popPollForm.listeners.interval();
+check('popup: el polling no pisa el temporizador personalizado en edición', popPollForm.els.delay.value === 'custom' && popPollForm.els.customWrap.hidden === false && popPollForm.els.customMin.value === '2.5', { delay: popPollForm.els.delay.value, hidden: popPollForm.els.customWrap.hidden, value: popPollForm.els.customMin.value });
+
+const popPollSaved = await loadPopup({ reply: { enabled: true, delayMs: 90000, purgeOld: true, lang: 'en', queue: [], lastResult: null } });
+popPollSaved.els.customMin.value = '3';
+await popPollSaved.listeners.interval();
+check('popup: el polling no sobreescribe un valor personalizado guardado', popPollSaved.els.customMin.value === '3', popPollSaved.els.customMin.value);
+
+const blockedReply = { enabled: true, delayMs: 300000, purgeOld: true, lang: 'en', queue: [], lastResult: null, tokenCaptured: true, detection: { messages: 5, lastOrigin: 'fiber', lastAt: Date.now() }, hook: 'blocked' };
+const popBlocked = await loadPopup({ reply: blockedReply });
+check('popup: aviso de hook bloqueado gana a las detecciones', popBlocked.els.stDetect.textContent === 'detect_hook_blocked' && popBlocked.els.stDetect.className.includes('bad'), { text: popBlocked.els.stDetect.textContent, className: popBlocked.els.stDetect.className });
+
 /* ---------- background races and hardening ---------- */
 function makeBackgroundSandbox({ fetch, local = {}, session = {}, delayLocalGet = 0 } = {}) {
   const areas = { local: { ...local }, session: { ...session } };
@@ -499,10 +516,61 @@ function makeBackgroundSandbox({ fetch, local = {}, session = {}, delayLocalGet 
   check('bg: purge-now durante un tick vacía toda la cola', st?.queue?.length === 0 && deleteCalls.length === 5, { queue: st?.queue?.length, deletes: deleteCalls.length });
 }
 
+{
+  let releaseFirst = null;
+  const deleteCalls = [];
+  const bg = makeBackgroundSandbox({
+    local: { enabled: true, delayMs: 1000 },
+    fetch: async (url, init) => {
+      const method = String(init?.method ?? 'GET').toUpperCase();
+      const auth = init?.headers?.Authorization;
+      if (String(url).includes('/users/@me')) {
+        return { ok: true, status: 200, json: async () => ({ id: auth === 'TOKEN_A' ? '1' : '2', username: auth === 'TOKEN_A' ? 'one' : 'two' }) };
+      }
+      if (method === 'DELETE') {
+        deleteCalls.push({ url: String(url), auth });
+        if (deleteCalls.length === 1) return new Promise((resolve) => { releaseFirst = resolve; });
+        return { ok: true, status: 200 };
+      }
+      return { ok: true, status: 200 };
+    },
+  });
+  await wait(20);
+  await bg.ask({ type: 'AD_TOKEN_FROM_PAGE', token: 'TOKEN_A' });
+  await wait(20);
+  for (let i = 0; i < 5; i++) {
+    await bg.ask({ type: 'AD_MSG_SEEN', payload: { id: String(9200 + i), channelId: '55', authorId: '1', timestamp: Date.now() - 5000, origin: 'fiber' } });
+  }
+  const tick = bg.intervals.find((fn) => fn.name === 'processQueue');
+  const tickPromise = tick();
+  await wait(20);
+  await bg.ask({ type: 'AD_TOKEN_FROM_PAGE', token: 'TOKEN_B' });
+  await wait(40);
+  releaseFirst({ ok: false, status: 403 });
+  await tickPromise;
+  const st = await bg.ask({ type: 'AD_GET_STATUS' });
+  check('bg: cambiar de cuenta durante un tick no reactiva mensajes viejos', st?.me === '2' && st?.queue?.length === 0 && deleteCalls.length === 1 && deleteCalls[0]?.auth === 'TOKEN_A', { me: st?.me, queue: st?.queue?.length, calls: deleteCalls });
+}
+
+{
+  const bg = makeBackgroundSandbox({
+    local: { enabled: true, delayMs: 60000 },
+    fetch: async (url) => (String(url).includes('/users/@me')
+      ? { ok: true, status: 200, json: async () => ({ id: '1', username: 'one' }) }
+      : { ok: true, status: 200 }),
+  });
+  await wait(20);
+  await bg.ask({ type: 'AD_MSG_SEEN', payload: { id: '9300', channelId: '55', authorId: '1', timestamp: Date.now(), origin: 'fiber' } });
+  await bg.ask({ type: 'AD_MSG_SEEN', payload: { id: '9300', channelId: '55', authorId: '1', timestamp: Date.now(), origin: 'fiber' }, retry: true });
+  const st = await bg.ask({ type: 'AD_GET_STATUS' });
+  check('bg: los reintentos no inflan el contador de detección', st?.detection?.messages === 1, st?.detection);
+}
+
 /* ---------- content scanning and retries ---------- */
 function makeContentSandbox({ all, matches = [], send }) {
   const intervals = [];
   const sent = [];
+  let storageChanged = null;
   const body = {
     querySelectorAll(sel) { return sel === '*' ? all : matches; },
     appendChild() {},
@@ -522,7 +590,7 @@ function makeContentSandbox({ all, matches = [], send }) {
     },
     MutationObserver: class { constructor(cb) { this.cb = cb; } observe() {} disconnect() {} },
     browser: {
-      storage: { local: { get: async () => ({ enabled: true }), onChanged: { addListener() {} } } },
+      storage: { local: { get: async () => ({ enabled: true }), onChanged: { addListener: (cb) => { storageChanged = cb; } } } },
       runtime: {
         getURL: (p) => `moz-extension://x/${p}`,
         sendMessage: async (m) => {
@@ -533,7 +601,7 @@ function makeContentSandbox({ all, matches = [], send }) {
     },
   };
   vm.runInNewContext(read('content.js'), sandbox, { filename: 'content.js' });
-  return { intervals, sent };
+  return { intervals, sent, triggerStorage: (changes) => storageChanged?.(changes) };
 }
 
 {
@@ -576,7 +644,30 @@ function makeContentSandbox({ all, matches = [], send }) {
   retryInterval.fn();
   await wait(20);
   const seenMessages = env.sent.filter((m) => m.type === 'AD_MSG_SEEN' && m.payload.id === '7002');
-  check('cs: reintenta un mensaje cuando falta identidad', seenMessages.length === 2 && attempts === 2, { sent: seenMessages.length, attempts });
+  check('cs: reintenta un mensaje cuando falta identidad', seenMessages.length === 2 && attempts === 2 && seenMessages[0]?.retry === false && seenMessages[1]?.retry === true, { sent: seenMessages.length, attempts, flags: seenMessages.map((m) => m.retry) });
+}
+
+{
+  const row = new FakeElement('div');
+  row.__reactFiber$ignored = {
+    memoizedProps: { message: { id: '7003', channel_id: '777', author: { id: '4242' }, type: 0, timestamp: new Date(Date.now() - 10 * 60000) } },
+    return: null,
+  };
+  let calls = 0;
+  const env = makeContentSandbox({
+    all: [row],
+    matches: [],
+    send: () => {
+      calls++;
+      return calls === 1 ? { ok: true, added: false, ignored: true } : { ok: true, added: true };
+    },
+  });
+  await wait(80);
+  const firstCount = env.sent.filter((m) => m.type === 'AD_MSG_SEEN' && m.payload.id === '7003').length;
+  env.triggerStorage({ purgeOld: { oldValue: false, newValue: true } });
+  await wait(20);
+  const total = env.sent.filter((m) => m.type === 'AD_MSG_SEEN' && m.payload.id === '7003').length;
+  check('cs: un mensaje ignorado se reintenta al activar purgeOld', firstCount === 1 && total === 2 && calls === 2, { firstCount, total, calls });
 }
 
 /* ---------- license ---------- */
